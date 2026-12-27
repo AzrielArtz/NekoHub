@@ -260,6 +260,20 @@ local function loadModule(name)
         modErrors[name] = "Init err: " .. tostring(mod)
         return nil
     end
+    -- Jika modul me-return fungsi factory (misal return function(ctx) ... end), jalankan sekali
+    if type(mod) == "function" then
+        local ok2, mod2 = pcall(mod, ctx)
+        if not ok2 then
+            modErrors[name] = "Init fn err: " .. tostring(mod2)
+            return nil
+        end
+        mod = mod2
+    end
+    -- Pastikan hasil akhirnya benar-benar table modul
+    if type(mod) ~= "table" then
+        modErrors[name] = "Return bukan table (" .. type(mod) .. ")"
+        return nil
+    end
     modErrors[name] = nil
     return mod
 end
