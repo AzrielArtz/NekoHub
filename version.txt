@@ -1,5 +1,4 @@
-version=1.1
-url=https://raw.githubusercontent.com/AzrielArtz/NekoHub/refs/heads/main/NekoHub.lua
-
-beta_version=1.2-beta2
-beta_url=https://raw.githubusercontent.com/AzrielArtz/NekoHub/refs/heads/main/NekoHub-Beta.lua
+hub_version=1.2.0-beta3
+fish_version=1.4.1-beta
+sweep_version=1.1.0
+pilot_version=1.1.0-beta
