@@ -1,6 +1,6 @@
 script_name("NekoHub")
 script_author("AzrielSulvi")
-script_version("1.2-beta1")
+script_version("1.2-beta2")
 
 -- ============================================================
 -- KUSTOMISASI COMMAND (EDIT DI SINI - SEMUA COMMAND TERPUSAT)
@@ -2223,7 +2223,7 @@ function Sweep.drawTab()
         Config.saveNow()
     end
     if Sweep.autoCornerSpeed[0] then
-        imgui.Text("Batas speed belok tajam (% target):")
+        imgui.Text("Batas speed belok tajam (%% target):")
         imgui.PushItemWidth(-1)
         if imgui.SliderInt("##swcornerpct", Sweep.cornerPctSlider, 25, 75) then
             Config.markDirty()
@@ -2305,7 +2305,7 @@ function Sweep.drawTab()
 end
 
 -- ============================================================
--- MODUL 3: AUTO PILOT DRIVE (v1.0-beta - SMOOTH & ANTI-NABRAK)
+-- MODUL 3: AUTO PILOT DRIVE (v1.1-beta - SMOOTH & ANTI-NABRAK)
 -- ============================================================
 Pilot = {
     enabled = false,
@@ -2355,6 +2355,7 @@ Pilot = {
     -- Kontrol dinamika & state internal
     isTaskActive = false,
     lastTaskIssueTime = 0,
+    lastTaskSpeedMs = 0,
     lastAppliedCruiseMs = -1,
     lastCruiseApplyTime = 0,
     lastTickTime = 0,
@@ -2366,6 +2367,8 @@ Pilot = {
     turnHoldUntil = 0,
 
     brakingForObstacle = false,
+    obsHitFrames = 0,
+    obsWasBlocking = false,
     finalGlideActive = false,
     finalGlideVersion = -1,
 
@@ -2424,6 +2427,9 @@ function Pilot.resetMotionState()
     Pilot.finalGlideActive = false
     Pilot.finalGlideVersion = -1
     Pilot.brakingForObstacle = false
+    Pilot.obsHitFrames = 0
+    Pilot.obsWasBlocking = false
+    Pilot.lastTaskSpeedMs = 0
 end
 
 function Pilot.toggle()
@@ -2435,6 +2441,7 @@ function Pilot.toggle()
         if Sweep and Sweep.enabled then
             Sweep.turnOff()
         end
+        Pilot.pendingBrakeUntil = 0
         Pilot.stuckCount = 0
         Pilot.stuckPhase = 0
         Pilot.lastMoveCheckTime = 0
@@ -2509,26 +2516,39 @@ function Pilot.getMarkerTarget(cz)
         return nil
     end
 
+    local moved = (not Pilot.lastMarkerPos) or (Sweep.dist2d(Pilot.lastMarkerPos.x, Pilot.lastMarkerPos.y, wx, wy) > 4.0)
+    local needZRefresh = (not moved) and Pilot.lastMarkerPos and (not Pilot.lastMarkerPos.zResolved)
     local gz = wz
-    if math.abs(gz) < 0.05 then
-        local resolved = nil
+    local zResolved = (math.abs(wz) >= 0.05)
+
+    if (moved or needZRefresh) and math.abs(gz) < 0.05 then
         if getGroundZFor3dCoord then
             local okG, zFound = pcall(getGroundZFor3dCoord, wx, wy, 500.0)
             if okG and type(zFound) == "number" and zFound ~= 0 and zFound > -100 then
-                resolved = zFound
+                gz = zFound
+                zResolved = true
+            else
+                gz = cz or 0.0
             end
+        else
+            gz = cz or 0.0
         end
-        gz = resolved or cz or 0.0
+    elseif not moved and Pilot.lastMarkerPos and Pilot.lastMarkerPos.zResolved then
+        gz = Pilot.lastMarkerPos.z
+        zResolved = true
     end
 
-    local moved = (not Pilot.lastMarkerPos) or (Sweep.dist2d(Pilot.lastMarkerPos.x, Pilot.lastMarkerPos.y, wx, wy) > 4.0)
     if moved then
-        Pilot.lastMarkerPos = { x = wx, y = wy, z = gz }
+        Pilot.lastMarkerPos = { x = wx, y = wy, z = gz, zResolved = zResolved }
         Pilot.markerVersion = Pilot.markerVersion + 1
         Pilot.arrivedMarker = false
         Pilot.pendingForceRetask = true
-    else
-        gz = Pilot.lastMarkerPos.z or gz
+    elseif needZRefresh then
+        Pilot.lastMarkerPos.z = gz
+        Pilot.lastMarkerPos.zResolved = zResolved
+        if zResolved then
+            Pilot.pendingForceRetask = true
+        end
     end
 
     if Pilot.arrivedMarker then
@@ -2629,8 +2649,8 @@ function Pilot.checkForwardObstacle(car, cx, cy, cz, curHeading, curSpeedMs, mod
     local frontOff = (model == 431) and 5.8 or 3.5
     local latOffsets = { 0.0, -0.85, 0.85 }
 
-    -- 1. Cek kendaraan / pejalan kaki / objek (buildings=false agar tanjakan tidak memicu rem palsu)
-    local zDyn = cz + 0.9
+    -- 1. Cek kendaraan / pejalan kaki (objects=false agar tidak rem palsu di objek/prop)
+    local zDyn = cz + ((model == 431) and 1.2 or 1.0)
     for i = 1, #latOffsets do
         local lat = latOffsets[i]
         local sx = cx + fx * frontOff + rx * lat
@@ -2638,7 +2658,7 @@ function Pilot.checkForwardObstacle(car, cx, cy, cz, curHeading, curSpeedMs, mod
         local nx = cx + fx * (frontOff + nearLook) + rx * lat
         local ny = cy + fy * (frontOff + nearLook) + ry * lat
 
-        local okN, clearN = pcall(isLineOfSightClear, sx, sy, zDyn, nx, ny, zDyn, false, true, true, true, false)
+        local okN, clearN = pcall(isLineOfSightClear, sx, sy, zDyn, nx, ny, zDyn, false, true, true, false, false)
         if okN and clearN == false then
             return "NEAR"
         end
@@ -2651,7 +2671,7 @@ function Pilot.checkForwardObstacle(car, cx, cy, cz, curHeading, curSpeedMs, mod
         local ex = cx + fx * (frontOff + dynLook) + rx * lat
         local ey = cy + fy * (frontOff + dynLook) + ry * lat
 
-        local okF, clearF = pcall(isLineOfSightClear, sx, sy, zDyn, ex, ey, zDyn, false, true, true, true, false)
+        local okF, clearF = pcall(isLineOfSightClear, sx, sy, zDyn, ex, ey, zDyn, false, true, true, false, false)
         if okF and clearF == false then
             return "FAR"
         end
@@ -2833,29 +2853,32 @@ function Pilot.issueDriveTask(car, tx, ty, tz, speedMs, style)
         if okM and m then model = m end
     end
 
-    local safeSpeed = math.max(speedMs, 1.0)
+    local safeSpeed = math.max(tonumber(speedMs) or 10.0, 2.0)
     if taskCarDriveToCoord then
         local ok = pcall(taskCarDriveToCoord, PLAYER_PED, car, tx, ty, tz, safeSpeed, 0, model, style)
         if ok then
+            if setCarCruiseSpeed then pcall(setCarCruiseSpeed, car, safeSpeed) end
             Pilot.isTaskActive = true
             Pilot.lastTaskIssueTime = os.clock()
+            Pilot.lastTaskSpeedMs = safeSpeed
             Pilot.lastAppliedCruiseMs = safeSpeed
             Pilot.lastCruiseApplyTime = Pilot.lastTaskIssueTime
-            Pilot.lastLog = "AI OK (" .. tostring(math.floor(safeSpeed * 3.6 + 0.5)) .. " km/h)"
+            Pilot.lastLog = string.format("AI OK (%d km/h | %.1f m/s)", math.floor(safeSpeed * 3.6 + 0.5), safeSpeed)
             return true
         end
     end
 
     if carGotoCoordinates then
-        if setCarCruiseSpeed then pcall(setCarCruiseSpeed, car, safeSpeed) end
         if setCarDrivingStyle then pcall(setCarDrivingStyle, car, style) end
+        if setCarCruiseSpeed then pcall(setCarCruiseSpeed, car, safeSpeed) end
         local ok = pcall(carGotoCoordinates, car, tx, ty, tz)
         if ok then
             Pilot.isTaskActive = true
             Pilot.lastTaskIssueTime = os.clock()
+            Pilot.lastTaskSpeedMs = safeSpeed
             Pilot.lastAppliedCruiseMs = safeSpeed
             Pilot.lastCruiseApplyTime = Pilot.lastTaskIssueTime
-            Pilot.lastLog = "CarGoto OK"
+            Pilot.lastLog = string.format("CarGoto OK (%d km/h)", math.floor(safeSpeed * 3.6 + 0.5))
             return true
         end
     end
@@ -3067,13 +3090,22 @@ function Pilot.tick()
     Pilot.lastUpcomingAngle = upAngle
     local directDiff = math.abs(Sweep.angleDiff(Sweep.headingToCoord(cx, cy, tx, ty), curHeading))
 
-    -- Deteksi rintangan depan (anti-nabrak)
-    local obsState = Pilot.checkForwardObstacle(car, cx, cy, cz, curHeading, curSpeedMs, Pilot.currentVehModel)
+    -- Deteksi rintangan depan (debounce 3 frame ~60ms agar tidak glitch 1 frame)
+    local rawObs = Pilot.checkForwardObstacle(car, cx, cy, cz, curHeading, curSpeedMs, Pilot.currentVehModel)
+    local obsState = rawObs
+    if rawObs == "NEAR" or rawObs == "WALL" then
+        Pilot.obsHitFrames = Pilot.obsHitFrames + 1
+        if Pilot.obsHitFrames < 3 then
+            obsState = "CLEAR"
+        end
+    else
+        Pilot.obsHitFrames = 0
+    end
     Pilot.obstacleState = obsState
 
-    -- Anti-Stuck cerdas (lebih sabar saat antre kendaraan depan)
+    -- Anti-Stuck cerdas (beri kesempatan 1x retry task di 2.2s sebelum mundur di 4.5s)
     if Pilot.antiStuck[0] and d2 > (stopRad + 2.0) then
-        local waitLimit = (obsState == "WALL") and 2.5 or ((obsState ~= "CLEAR") and 6.0 or 3.5)
+        local waitLimit = (obsState == "WALL") and 2.5 or ((obsState ~= "CLEAR") and 6.0 or 4.5)
         if Pilot.lastMoveCheckTime == 0 then
             Pilot.resetStuckTracker(cx, cy)
         elseif (now - Pilot.lastMoveCheckTime) >= waitLimit then
@@ -3098,25 +3130,28 @@ function Pilot.tick()
     local rawTargetMs, driveReason = Pilot.computeDesiredSpeed(
         userSpeedMs, curSpeedMs, d2, cpRad, srcKind, upAngle, directDiff, yawRate, slipDeg, obsState, now
     )
-    local smoothMs = Pilot.rampSpeed(rawTargetMs, dt)
-    Pilot.activeLimitMs = smoothMs
     Pilot.driveStateLabel = driveReason
 
-    -- Eksekusi rem darurat / lepas rem setelah jalur kosong
+    -- Eksekusi rem darurat / re-task begitu jalur kembali kosong
     if obsState == "NEAR" or obsState == "WALL" then
         if setGameKeyState then
             pcall(setGameKeyState, 16, 0)
             pcall(setGameKeyState, 14, (curSpeedMs > 1.0) and 255 or 120)
             Pilot.brakingForObstacle = true
         end
+        Pilot.obsWasBlocking = true
+        Pilot.smoothedTargetMs = 0.0
+        Pilot.activeLimitMs = 0.0
         Pilot.applyCruiseSpeed(car, 0.0, now)
         Pilot.statusText = driveReason
         return
-    elseif Pilot.brakingForObstacle then
+    elseif Pilot.brakingForObstacle or Pilot.obsWasBlocking then
         if setGameKeyState then
             pcall(setGameKeyState, 14, 0)
         end
         Pilot.brakingForObstacle = false
+        Pilot.obsWasBlocking = false
+        Pilot.pendingForceRetask = true
     end
 
     -- Final Glide opsional untuk CP di pinggir jalan (tidak untuk Marker)
@@ -3137,24 +3172,37 @@ function Pilot.tick()
     end
 
     if Pilot.finalGlideActive then
-        Pilot.applyGentleGlide(car, cx, cy, tx, ty, math.min(smoothMs, 6.0), curSpeedMs)
+        Pilot.applyGentleGlide(car, cx, cy, tx, ty, math.min(rawTargetMs, 6.0), curSpeedMs)
+        Pilot.activeLimitMs = math.min(rawTargetMs, 6.0)
         Pilot.statusText = "Glide masuk CP..."
         return
     end
 
     local srcTag = (srcKind == "WAYPOINT") and "WP" or "CP"
-    if Pilot.pendingForceRetask
-        or Pilot.lastDrivenVersion ~= ver
+    local isNewOrForced = Pilot.pendingForceRetask or (Pilot.lastDrivenVersion ~= ver)
+    local isStallRetry = (d2 > 15.0 and curSpeedMs < 1.2 and obsState == "CLEAR" and (now - Pilot.lastTaskIssueTime) > 2.2)
+    local isSpeedJump = (obsState == "CLEAR" and Pilot.lastTaskSpeedMs > 0 and math.abs(rawTargetMs - Pilot.lastTaskSpeedMs) >= 3.0 and (now - Pilot.lastTaskIssueTime) > 1.5)
+
+    if isNewOrForced
         or (not Pilot.isTaskActive and (now - Pilot.lastTaskIssueTime) > 0.6)
-        or (d2 > 20.0 and curSpeedMs < 0.8 and obsState == "CLEAR" and (now - Pilot.lastTaskIssueTime) > 5.0)
+        or isStallRetry
+        or isSpeedJump
     then
         Pilot.pendingForceRetask = false
         Pilot.lastDrivenVersion = ver
         Pilot.lastDrivenSource = srcTag
-        Pilot.resetStuckTracker(cx, cy)
+        if isNewOrForced then
+            Pilot.resetStuckTracker(cx, cy)
+        end
         Pilot.releaseDriveKeys()
-        Pilot.issueDriveTask(car, tx, ty, tz, math.max(smoothMs, 2.0), Pilot.drivingStyle)
+        -- Kirim kecepatan target penuh agar task tidak terkunci di 3.5 m/s
+        local taskSpd = (srcKind == "WAYPOINT") and math.max(rawTargetMs, 2.5) or math.max(rawTargetMs, 5.0)
+        Pilot.smoothedTargetMs = taskSpd
+        Pilot.activeLimitMs = taskSpd
+        Pilot.issueDriveTask(car, tx, ty, tz, taskSpd, Pilot.drivingStyle)
     else
+        local smoothMs = Pilot.rampSpeed(rawTargetMs, dt)
+        Pilot.activeLimitMs = smoothMs
         Pilot.applyCruiseSpeed(car, smoothMs, now)
     end
 
@@ -3233,16 +3281,19 @@ function Pilot.drawTab()
     imgui.TextDisabled("Preset Cepat:")
     if drawSelectButton("Santai 40##plpre1", Pilot.speedSlider[0] == 11, thirdW, 26) then
         Pilot.speedSlider[0] = 11
+        Pilot.pendingForceRetask = true
         Config.saveNow()
     end
     imgui.SameLine()
     if drawSelectButton("Normal 70##plpre2", Pilot.speedSlider[0] == 19, thirdW, 26) then
         Pilot.speedSlider[0] = 19
+        Pilot.pendingForceRetask = true
         Config.saveNow()
     end
     imgui.SameLine()
     if drawSelectButton("Cepat 110##plpre3", Pilot.speedSlider[0] == 31, thirdW, 26) then
         Pilot.speedSlider[0] = 31
+        Pilot.pendingForceRetask = true
         Config.saveNow()
     end
 
@@ -3252,6 +3303,7 @@ function Pilot.drawTab()
         Config.markDirty()
     end
     if itemEditFinished() then
+        Pilot.pendingForceRetask = true
         Config.saveNow()
     end
     imgui.PopItemWidth()
@@ -3281,7 +3333,7 @@ function Pilot.drawTab()
         Config.saveNow()
     end
     if Pilot.autoCorner[0] then
-        imgui.Text("Batas speed belok tajam (% target):")
+        imgui.Text("Batas speed belok tajam (%% target):")
         imgui.PushItemWidth(-1)
         if imgui.SliderInt("##plcornerpct", Pilot.cornerPctSlider, 25, 80) then
             Config.markDirty()
@@ -3801,7 +3853,7 @@ local function drawHomeTab()
 
     -- Kartu Auto Pilot Drive (NEW BETA)
     imgui.BeginChild("##hub_card_pilot", imgui.ImVec2(-1, 102 * AL_DPI_SCALE), true)
-    imgui.TextColored(imgui.ImVec4(0.45, 0.90, 1.0, 1.0), "AUTO PILOT DRIVE v1.0-BETA [NEW]")
+    imgui.TextColored(imgui.ImVec4(0.45, 0.90, 1.0, 1.0), "AUTO PILOT DRIVE v1.1-BETA [NEW]")
     imgui.SameLine()
     imgui.TextColored(Pilot.enabled and imgui.ImVec4(0.35, 1.0, 0.55, 1.0) or imgui.ImVec4(1.0, 0.35, 0.40, 1.0), Pilot.enabled and "● ACTIVE" or "● OFF")
     imgui.TextDisabled("Status: " .. tostring(Pilot.statusText) .. " | Depan: " .. tostring(Pilot.obstacleState))
@@ -4084,7 +4136,7 @@ imgui.OnFrame(
         imgui.Spacing()
         imgui.Separator()
         imgui.TextColored(imgui.ImVec4(1.0, 0.38, 0.68, 1.0), "NEKOHUB BETA - BY AzrielSulvi")
-        imgui.TextDisabled("v1.2-beta1  |  Fish v1.4 + Sweep v1.1 + Pilot v1.0b")
+        imgui.TextDisabled("v1.2-beta2  |  Fish v1.4 + Sweep v1.1 + Pilot v1.1b")
 
         imgui.End()
         imgui.PopStyleColor(11)
@@ -4111,7 +4163,7 @@ function main()
     end)
 
     pcall(Config.load)
-    Fish.writeLog("INFO", "=== NEKOHUB v1.2-beta1 LOADED === path=" .. Fish.resolveLogPath())
+    Fish.writeLog("INFO", "=== NEKOHUB v1.2-beta2 LOADED === path=" .. Fish.resolveLogPath())
     Fish.writeLog("INFO", string.format(
         "ENV: io=%s raknetNew=%s raknetSend=%s addEvent=%s onFoot=%s workDir=%s los=%s",
         tostring(io ~= nil),
@@ -4172,7 +4224,7 @@ function main()
     end, true)
 
     local cmdMsg = (#cmdListForMsg > 0) and table.concat(cmdListForMsg, " | ") or "/hub"
-    sampAddChatMessage("[NekoHub v1.2-beta1] Loaded! CMD: " .. cmdMsg .. " (Auto Pilot Drive siap)", 0xFF61AD)
+    sampAddChatMessage("[NekoHub v1.2-beta2] Loaded! CMD: " .. cmdMsg .. " (Auto Pilot Drive siap)", 0xFF61AD)
 
     while true do
         wait(10)
