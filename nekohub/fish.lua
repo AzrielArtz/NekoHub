@@ -1,5 +1,5 @@
 -- nekohub/fish.lua
--- Modul 1: Auto Fish v1.4.4-beta (SA-MP Addon Patch + Full Dialog Polling + Debounce)
+-- Modul 1: Auto Fish v1.4.5-beta (SA-MP Addon Patch + Full Polling + Custom Click Slider)
 return function(ctx)
     local imgui = ctx.imgui
     local ffi = ctx.ffi
@@ -11,8 +11,8 @@ return function(ctx)
 
     local Fish = {
         DEFAULT_FISH_CMD = FISH_LIST_CMD,
-        CLICK_DELAY_MIN_MS = 1000,
-        CLICK_DELAY_MAX_MS = 2000,
+        CLICK_DELAY_MIN_MS = 200,
+        CLICK_DELAY_MAX_MS = 1500,
         LOG_FILE_NAME = "autofish_debug.log",
         LOG_MAX_BYTES = 200 * 1024,
 
@@ -66,6 +66,8 @@ return function(ctx)
         autoRelease = imgui.new.bool(false),
         minWeight = ffi.new("int[1]", 10),
         releaseDelay = ffi.new("int[1]", 1200),
+        clickDelayMin = ffi.new("int[1]", 450),
+        clickDelayMax = ffi.new("int[1]", 950),
 
         fishList = {},
         fishSummary = "Belum dimuat",
@@ -97,6 +99,13 @@ return function(ctx)
         Fish.lastValidFishCmd = clean
     end
 
+    local function getClickRange()
+        local dMin = clamp(math.floor((tonumber(Fish.clickDelayMin[0]) or 450) + 0.5), Fish.CLICK_DELAY_MIN_MS, Fish.CLICK_DELAY_MAX_MS)
+        local dMax = clamp(math.floor((tonumber(Fish.clickDelayMax[0]) or 950) + 0.5), Fish.CLICK_DELAY_MIN_MS, Fish.CLICK_DELAY_MAX_MS)
+        if dMax < dMin then dMax = dMin end
+        return dMin, dMax
+    end
+
     function Fish.getConfigLines()
         local rawCmd = trim(ffi.string(Fish.fishCmdBuf):gsub("[%r%n]", ""))
         local cmdSave = Fish.lastValidFishCmd
@@ -104,12 +113,15 @@ return function(ctx)
             cmdSave = ctx.normalizeServerCmd(rawCmd, FISH_LIST_CMD)
             Fish.lastValidFishCmd = cmdSave
         end
+        local dMin, dMax = getClickRange()
         return {
             "fish_cmd=" .. cmdSave,
             "fish_cmd_default=" .. FISH_LIST_CMD,
             "fish_auto_release=" .. tostring(Fish.autoRelease[0] == true),
             "fish_min_weight=" .. tostring(clamp(math.floor((tonumber(Fish.minWeight[0]) or 10) + 0.5), 1, 200)),
             "fish_release_delay=" .. tostring(clamp(math.floor((tonumber(Fish.releaseDelay[0]) or 1200) + 0.5), 500, 3000)),
+            "fish_click_min=" .. tostring(dMin),
+            "fish_click_max=" .. tostring(dMax),
         }
     end
 
@@ -127,6 +139,9 @@ return function(ctx)
         if parsed["fish_auto_release"] ~= nil then Fish.autoRelease[0] = ctx.parseBoolStr(parsed["fish_auto_release"], false) end
         if parsed["fish_min_weight"] ~= nil then Fish.minWeight[0] = ctx.parseIntClamped(parsed["fish_min_weight"], 10, 1, 200) end
         if parsed["fish_release_delay"] ~= nil then Fish.releaseDelay[0] = ctx.parseIntClamped(parsed["fish_release_delay"], 1200, 500, 3000) end
+        if parsed["fish_click_min"] ~= nil then Fish.clickDelayMin[0] = ctx.parseIntClamped(parsed["fish_click_min"], 450, Fish.CLICK_DELAY_MIN_MS, Fish.CLICK_DELAY_MAX_MS) end
+        if parsed["fish_click_max"] ~= nil then Fish.clickDelayMax[0] = ctx.parseIntClamped(parsed["fish_click_max"], 950, Fish.CLICK_DELAY_MIN_MS, Fish.CLICK_DELAY_MAX_MS) end
+        if Fish.clickDelayMax[0] < Fish.clickDelayMin[0] then Fish.clickDelayMax[0] = Fish.clickDelayMin[0] end
     end
 
     function Fish.resetConfig()
@@ -134,6 +149,8 @@ return function(ctx)
         Fish.autoRelease[0] = false
         Fish.minWeight[0] = 10
         Fish.releaseDelay[0] = 1200
+        Fish.clickDelayMin[0] = 450
+        Fish.clickDelayMax[0] = 950
     end
 
     function Fish.resolveLogPath()
@@ -197,12 +214,13 @@ return function(ctx)
     end
 
     function Fish.dumpSnapshot(tag)
-        local onFootStr = (isCharOnFoot and pcall(isCharOnFoot, PLAYER_PED)) and tostring(isCharOnFoot(PLAYER_PED)) or "ERR"
+        local dMin, dMax = getClickRange()
         Fish.writeLog("DIAG", string.format(
-            "SNAPSHOT[%s] en=%s rel=%s sync=%s pkt207=%d len=%d cur=%s sent=%d sendSt=%s",
+            "SNAPSHOT[%s] en=%s rel=%s sync=%s pkt207=%d len=%d cur=%s sent=%d sendSt=%s delay=%d-%dms",
             tostring(tag), tostring(Fish.enabled), tostring(Fish.releaseState),
             Fish.lastSyncBytes and "OK" or "NO", Fish.pkt207Count, Fish.lastPkt207Len,
-            tostring(Fish.currentLetter or "-"), Fish.sentCount, tostring(Fish.lastSendStatus)
+            tostring(Fish.currentLetter or "-"), Fish.sentCount, tostring(Fish.lastSendStatus),
+            dMin, dMax
         ))
     end
 
@@ -424,11 +442,16 @@ return function(ctx)
         Fish.lastTdText = raw
         if not Fish.keys[clean] then Fish.resetInput() return end
         if Fish.currentLetter ~= clean then
+            local now = os.clock()
+            local dMin, dMax = getClickRange()
             Fish.currentLetter = clean
-            -- Jangan reset nextInputTime ke 0 agar tidak spam saat huruf masih diacak cepat
-            local minReady = os.clock() + 0.18
+            -- Debounce singkat 0.15s saat huruf berganti cepat, tapi jangan tertahan timer lama melebihi batas slider
+            local minReady = now + 0.15
+            local maxReady = now + (dMax / 1000)
             if Fish.nextInputTime < minReady then
                 Fish.nextInputTime = minReady
+            elseif Fish.nextInputTime > maxReady then
+                Fish.nextInputTime = now + (math.random(dMin, dMax) / 1000)
             end
             Fish.letterEnteredAtSec = os.time()
             Fish.writeLog("INFO", "LETTER_SET: " .. clean)
@@ -728,13 +751,15 @@ return function(ctx)
             if rel then Fish.sendKey(rel, true) end
         end
         if Fish.enabled and Fish.releaseState == "IDLE" and Fish.currentLetter and not Fish.keyReleasePending and now >= Fish.nextInputTime then
-            local delay = math.random(Fish.CLICK_DELAY_MIN_MS, Fish.CLICK_DELAY_MAX_MS)
+            local dMin, dMax = getClickRange()
+            local delay = math.random(dMin, dMax)
             Fish.lastClickDelayMs = delay
             local letter = Fish.currentLetter
             Fish.sendKey(letter, false)
             Fish.keyReleasePending = true
             Fish.keyReleaseLetter = letter
-            Fish.keyReleaseTime = now + clamp((delay / 1000) * 0.4, 0.02, 0.04)
+            -- Durasi tahan tombol 60-90ms agar lebih pasti terbaca server
+            Fish.keyReleaseTime = now + clamp((delay / 1000) * 0.25, 0.06, 0.09)
             Fish.nextInputTime = now + (delay / 1000)
         end
         if Fish.enabled and Fish.releaseState == "IDLE" and Fish.fishScheduled and now >= Fish.fishTime then
@@ -756,8 +781,22 @@ return function(ctx)
             imgui.Spacing()
             if imgui.Button(Fish.enabled and "TURN OFF##aftoggle" or "TURN ON##aftoggle", imgui.ImVec2(-1, 40 * AL_DPI_SCALE)) then Fish.toggle() end
             imgui.Spacing(); imgui.Separator()
+            imgui.TextDisabled("Delay Klik Random (200 - 1500 ms):")
+            imgui.PushItemWidth(-1)
+            if imgui.SliderInt("Min ms##afclickmin", Fish.clickDelayMin, Fish.CLICK_DELAY_MIN_MS, Fish.CLICK_DELAY_MAX_MS) then
+                if Fish.clickDelayMax[0] < Fish.clickDelayMin[0] then Fish.clickDelayMax[0] = Fish.clickDelayMin[0] end
+                Config.markDirty()
+            end
+            if itemEditFinished() then Config.saveNow() end
+            if imgui.SliderInt("Max ms##afclickmax", Fish.clickDelayMax, Fish.CLICK_DELAY_MIN_MS, Fish.CLICK_DELAY_MAX_MS) then
+                if Fish.clickDelayMin[0] > Fish.clickDelayMax[0] then Fish.clickDelayMin[0] = Fish.clickDelayMax[0] end
+                Config.markDirty()
+            end
+            if itemEditFinished() then Config.saveNow() end
+            imgui.PopItemWidth()
+            imgui.Spacing(); imgui.Separator()
             imgui.Text("Current Letter: " .. (Fish.currentLetter or "-"))
-            imgui.TextDisabled("Sent: " .. tostring(Fish.sentCount) .. " | Sync: " .. (Fish.lastSyncBytes and "OK" or "NO") .. " | Send: " .. tostring(Fish.lastSendStatus))
+            imgui.TextDisabled("Sent: " .. tostring(Fish.sentCount) .. " | Last: " .. tostring(Fish.lastClickDelayMs) .. "ms | Sync: " .. (Fish.lastSyncBytes and "OK" or "NO") .. " | Send: " .. tostring(Fish.lastSendStatus))
             imgui.TextDisabled("TD 2117: " .. tostring(Fish.lastTdText) .. " | Alt: " .. tostring(Fish.altTdInfo))
             imgui.TextDisabled(tostring(Fish.lastShortLog))
             local lb = (imgui.GetContentRegionAvail().x - 6 * AL_DPI_SCALE) / 2
