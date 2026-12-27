@@ -1,5 +1,5 @@
 -- nekohub/hub.lua
--- Core Hub: shared helpers, Config, UI frame, samp.events, module loader, main loop.
+-- Core Hub: shared helpers, Config, UI frame, samp.events, module loader, auto-updater, main loop.
 local loaderEnv = ... or {}
 
 local imgui  = require "mimgui"
@@ -80,6 +80,43 @@ local function resolveWorkFilePath(fileName)
     end
     return fileName
 end
+
+local function formatVer(v)
+    local s = trim(v or "")
+    if s == "" or s == "unknown" then return "v?" end
+    if s:sub(1, 1):lower() == "v" then return s end
+    return "v" .. s
+end
+
+local function readAllVersions()
+    local vers = {
+        hub   = "unknown",
+        fish  = "unknown",
+        sweep = "unknown",
+        pilot = "unknown",
+    }
+    local path = resolveWorkFilePath("version.txt")
+    local f = io.open(path, "r")
+    if not f then return vers end
+    for line in f:lines() do
+        local c = trim(tostring(line):gsub("\r", ""))
+        if c ~= "" and c:sub(1, 1) ~= "#" then
+            local k, v = c:match("^([%w_]+)%s*=%s*(.*)$")
+            if k and v then
+                v = trim(v)
+                if k == "hub_version"   and v ~= "" then vers.hub   = v end
+                if k == "fish_version"  and v ~= "" then vers.fish  = v end
+                if k == "sweep_version" and v ~= "" then vers.sweep = v end
+                if k == "pilot_version" and v ~= "" then vers.pilot = v end
+            end
+        end
+    end
+    f:close()
+    return vers
+end
+
+local VERSIONS    = readAllVersions()
+local HUB_VERSION = VERSIONS.hub
 
 local function itemEditFinished()
     if imgui.IsItemDeactivatedAfterEdit then
@@ -260,7 +297,7 @@ local function loadModule(name)
         modErrors[name] = "Init err: " .. tostring(mod)
         return nil
     end
-    -- Jika modul me-return fungsi factory (misal return function(ctx) ... end), jalankan sekali
+    -- Jika modul me-return fungsi factory, jalankan sekali
     if type(mod) == "function" then
         local ok2, mod2 = pcall(mod, ctx)
         if not ok2 then
@@ -323,7 +360,6 @@ local function safeReplaceFile(tmpPath, targetPath)
     end
     local ok, err = os.rename(tmpPath, targetPath)
     if ok then return true end
-    -- Fallback copy jika rename gagal di Windows
     local fin = io.open(tmpPath, "rb")
     if not fin then return false, err end
     local data = fin:read("*a")
@@ -344,7 +380,7 @@ local function downloadBlockingInThread(url, destPath, timeoutSec)
     local done, success = false, false
     local bustUrl = url .. "?t=" .. tostring(os.time()) .. "_" .. tostring(math.random(100, 999))
     local okCall, errCall = pcall(downloadUrlToFile, bustUrl, destPath, function(id, status)
-        -- 6 = STATUS_ENDDOWNLOADDATA di MoonLoader / MonetLoader
+        -- 6 = STATUS_ENDDOWNLOADDATA (selesai download di MoonLoader / MonetLoader)
         if status == 6 then
             success = true
             done = true
@@ -403,7 +439,7 @@ function Updater.checkAndUpdate()
             return
         end
 
-        -- Jeda sebentar supaya handle download version.txt benar-benar lepas
+        -- Jeda agar handle download version.txt dilepas
         wait(350)
 
         local total = #Updater.FILES
@@ -612,17 +648,17 @@ local function drawHomeTab()
         imgui.Spacing()
     end
 
-    drawCard("fish", "AUTO FISH v1.4.1-BETA", imgui.ImVec4(1.0, 0.38, 0.68, 1.0), Fish, 1,
+    drawCard("fish", "AUTO FISH " .. formatVer(VERSIONS.fish), imgui.ImVec4(1.0, 0.38, 0.68, 1.0), Fish, 1,
         Fish and ("Huruf: " .. (Fish.currentLetter or "-") .. " | Sent: " .. tostring(Fish.sentCount) .. " | Sync: " .. (Fish.lastSyncBytes and "OK" or "NO")) or "-",
         Fish and ("Auto Release: " .. (Fish.autoRelease[0] and ("ON (< " .. tostring(Fish.minWeight[0]) .. "kg)") or "OFF") .. " | " .. tostring(Fish.releaseStatus)) or "-",
         "f")
 
-    drawCard("sweep", "AUTO SWEEPER v1.1", imgui.ImVec4(1.0, 0.38, 0.68, 1.0), Sweep, 2,
+    drawCard("sweep", "AUTO SWEEPER " .. formatVer(VERSIONS.sweep), imgui.ImVec4(1.0, 0.38, 0.68, 1.0), Sweep, 2,
         Sweep and ("Status: " .. tostring(Sweep.statusText)) or "-",
         Sweep and string.format("CP: %d selesai | Jarak: %.1f m | %d km/h", Sweep.cpCompleted, Sweep.currentDist, Sweep.currentSpeedKmh) or "-",
         "s")
 
-    drawCard("pilot", "AUTO PILOT DRIVE v1.1-BETA", imgui.ImVec4(0.45, 0.90, 1.0, 1.0), Pilot, 3,
+    drawCard("pilot", "AUTO PILOT DRIVE " .. formatVer(VERSIONS.pilot), imgui.ImVec4(0.45, 0.90, 1.0, 1.0), Pilot, 3,
         Pilot and ("Status: " .. tostring(Pilot.statusText) .. " | Depan: " .. tostring(Pilot.obstacleState)) or "-",
         Pilot and string.format("Target: %s | Jarak: %.1f m | %d km/h", tostring(Pilot.lastTargetSource), Pilot.currentDist, Pilot.currentSpeedKmh) or "-",
         "p")
@@ -650,10 +686,11 @@ local function drawHomeTab()
     if imgui.Button(confirmReset and "KLIK LAGI: RESET DEFAULT##hub_resetcfg" or "RESET SETTING KE DEFAULT##hub_resetcfg", imgui.ImVec2(-1, 26 * AL_DPI_SCALE)) then
         if confirmReset then Config.resetDefaults() else Config.resetConfirmUntil = nowClk + 3.0 end
     end
+
     imgui.Spacing()
     imgui.Separator()
     imgui.TextColored(imgui.ImVec4(0.45, 0.90, 1.0, 1.0), "UPDATE GITHUB")
-    imgui.TextDisabled("Lokal: " .. shortText(Updater.localVer, 24) .. " | Remote: " .. shortText(Updater.remoteVer, 24))
+    imgui.TextDisabled("Hub Lokal: " .. formatVer(HUB_VERSION) .. " | Remote: " .. shortText(Updater.remoteVer, 24))
     if Updater.busy then
         imgui.TextColored(imgui.ImVec4(1.0, 0.78, 0.28, 1.0), "Status: " .. tostring(Updater.statusText))
     elseif Updater.ok then
@@ -781,7 +818,7 @@ imgui.OnFrame(
         imgui.Spacing()
         imgui.Separator()
         imgui.TextColored(imgui.ImVec4(1.0, 0.38, 0.68, 1.0), "NEKOHUB MODULAR BETA - BY AzrielSulvi")
-        imgui.TextDisabled("v1.2-beta3 | fish.lua + sweep.lua + pilot.lua")
+        imgui.TextDisabled(formatVer(HUB_VERSION) .. " | fish.lua + sweep.lua + pilot.lua")
         imgui.End()
         imgui.PopStyleColor(11)
     end
@@ -802,7 +839,7 @@ end)
 pcall(Config.load)
 
 if Fish then
-    Fish.writeLog("INFO", "=== NEKOHUB MODULAR v1.2-beta3 LOADED ===")
+    Fish.writeLog("INFO", "=== NEKOHUB MODULAR " .. formatVer(HUB_VERSION) .. " LOADED ===")
 end
 
 local okEvt, errEvt = pcall(addEventHandler, "onSendPacket", function(id, bs)
@@ -832,7 +869,7 @@ regCmd(HUB_SWEEP_CMD, function() openHubPage(2) end, true)
 regCmd(HUB_PILOT_CMD, function() openHubPage(3) end, true)
 
 local cmdMsg = (#cmdListForMsg > 0) and table.concat(cmdListForMsg, " | ") or "/hub"
-sampAddChatMessage("[NekoHub v1.2-beta3 Modular] Loaded! CMD: " .. cmdMsg, 0xFF61AD)
+sampAddChatMessage("[NekoHub " .. formatVer(HUB_VERSION) .. " Modular] Loaded! CMD: " .. cmdMsg, 0xFF61AD)
 
 pcall(addEventHandler, "onScriptTerminate", function(script)
     if (not thisScript) or script == thisScript() then
