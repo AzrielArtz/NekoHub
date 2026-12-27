@@ -13,7 +13,7 @@ local CUSTOM_COMMANDS = {
     HUB_SWEEP  = "asweep",
     HUB_PILOT  = "apilot",
     FISH_START = "/fish",
-    FISH_LIST  = "/fishes",
+    FISH_LIST  = "/myfish",
 }
 
 local CONFIG_FILE_NAME = "lunar_pride_hub.cfg"
