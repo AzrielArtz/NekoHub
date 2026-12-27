@@ -1,2 +1,2 @@
 version=1.1
-url=https://raw.githubusercontent.com/AzrielArtz/lunar-pride-hub/main/lunar-pride-hub-v2.lua
+url=https://raw.githubusercontent.com/AzrielArtz/NekoHub/refs/heads/main/NekoHub.lua
