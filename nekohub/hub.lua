@@ -283,6 +283,133 @@ Sweep = loadModule("sweep")
 Pilot = loadModule("pilot")
 
 -- ============================================================
+-- AUTO-UPDATER LANGSUNG DARI PANEL (GITHUB)
+-- ============================================================
+local Updater = {
+    REPO_RAW_BASE = (loaderEnv.repoRawBase and loaderEnv.repoRawBase ~= "")
+        and loaderEnv.repoRawBase
+        or "https://raw.githubusercontent.com/AzrielArtz/NekoHub/main/",
+    FILES = {
+        "nekohub/hub.lua",
+        "nekohub/fish.lua",
+        "nekohub/sweep.lua",
+        "nekohub/pilot.lua",
+        "version.txt",
+    },
+    busy = false,
+    statusText = "Siap cek update",
+    localVer = "-",
+    remoteVer = "-",
+    ok = true,
+}
+
+if Updater.REPO_RAW_BASE:sub(-1) ~= "/" then
+    Updater.REPO_RAW_BASE = Updater.REPO_RAW_BASE .. "/"
+end
+
+local function readTextFile(path)
+    local f = io.open(path, "r")
+    if not f then return nil end
+    local body = f:read("*a")
+    f:close()
+    return body and trim(body) or nil
+end
+
+Updater.localVer = readTextFile(resolveWorkFilePath("version.txt")) or "-"
+
+function Updater.downloadAsync(url, destPath, onDone)
+    if not downloadUrlToFile then
+        onDone(false, "Fungsi downloadUrlToFile tidak tersedia")
+        return
+    end
+    local cacheBustUrl = url .. "?t=" .. tostring(os.time())
+    local okCall, errCall = pcall(downloadUrlToFile, cacheBustUrl, destPath, function(id, status, p1, p2)
+        -- 6 = STATUS_ENDDOWNLOADDATA di MoonLoader
+        if status == 6 then
+            onDone(true, nil)
+        elseif status == 4 or status == 5 then
+            -- 4 = error/selesai gagal di beberapa build
+        end
+    end)
+    if not okCall then
+        onDone(false, tostring(errCall))
+    end
+end
+
+function Updater.checkAndUpdate()
+    if Updater.busy then return end
+    Updater.busy = true
+    Updater.ok = true
+    Updater.statusText = "Mengecek version.txt di GitHub..."
+    Updater.localVer = readTextFile(resolveWorkFilePath("version.txt")) or "-"
+
+    local tmpVer = resolveWorkFilePath("nekohub/_remote_version.txt")
+    Updater.downloadAsync(Updater.REPO_RAW_BASE .. "version.txt", tmpVer, function(okVer, errVer)
+        if not okVer then
+            Updater.busy = false
+            Updater.ok = false
+            Updater.statusText = "Gagal cek: " .. shortText(errVer or "offline", 28)
+            return
+        end
+
+        local remote = readTextFile(tmpVer)
+        pcall(os.remove, tmpVer)
+        if not remote or remote == "" then
+            Updater.busy = false
+            Updater.ok = false
+            Updater.statusText = "version.txt di GitHub kosong/gagal dibaca"
+            return
+        end
+
+        Updater.remoteVer = remote
+        if remote == Updater.localVer then
+            Updater.busy = false
+            Updater.ok = true
+            Updater.statusText = "Sudah versi terbaru!"
+            return
+        end
+
+        -- Ada update: download semua file satu per satu
+        local idx = 1
+        local total = #Updater.FILES
+        local function downloadNext()
+            if idx > total then
+                Updater.busy = false
+                Updater.ok = true
+                Updater.localVer = remote
+                Updater.statusText = "Update selesai! Reloading..."
+                sampAddChatMessage("[NekoHub] Update berhasil dari GitHub! Reloading script...", 0x55FF88)
+                pcall(Config.flush)
+                lua_thread.create(function()
+                    wait(800)
+                    if thisScript then
+                        thisScript():reload()
+                    end
+                end)
+                return
+            end
+
+            local rel = Updater.FILES[idx]
+            Updater.statusText = string.format("Download (%d/%d): %s", idx, total, rel)
+            local dest = resolveWorkFilePath(rel)
+            Updater.downloadAsync(Updater.REPO_RAW_BASE .. rel, dest, function(okF, errF)
+                if not okF then
+                    Updater.busy = false
+                    Updater.ok = false
+                    Updater.statusText = "Gagal download " .. rel
+                    sampAddChatMessage("[NekoHub] Gagal update " .. rel .. ": " .. tostring(errF), 0xFF5555)
+                    return
+                end
+                idx = idx + 1
+                downloadNext()
+            end)
+        end
+
+        downloadNext()
+    end)
+end
+
+-- ============================================================
 -- KONFIGURASI TERPUSAT (MODUL MENYUMBANG BARIS MASING-MASING)
 -- ============================================================
 function Config.resolvePath()
