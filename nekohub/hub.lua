@@ -348,9 +348,6 @@ local function downloadBlockingInThread(url, destPath, timeoutSec)
         if status == 6 then
             success = true
             done = true
-        elseif status == 5 then
-            success = false
-            done = true
         end
     end)
     if not okCall then
