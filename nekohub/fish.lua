@@ -1,5 +1,5 @@
 -- nekohub/fish.lua
--- Modul 1: Auto Fish v1.4.1-beta (SA-MP Addon Patch)
+-- Modul 1: Auto Fish v1.4.2-beta (SA-MP Addon Patch + Polling Fallback)
 return function(ctx)
     local imgui = ctx.imgui
     local ffi = ctx.ffi
@@ -654,6 +654,34 @@ return function(ctx)
                 pcall(sampCloseCurrentDialogWithButton, d.btn)
             end
         end
+
+        -- Bypass onShowDialog khusus SAMP Addon (polling langsung)
+        if Fish.enabled and Fish.releaseState == "IDLE" and sampIsDialogActive and sampIsDialogActive() then
+            local dlgId = (sampGetCurrentDialogId and sampGetCurrentDialogId()) or -1
+            local cap = (sampGetDialogCaption and sampGetDialogCaption()) or ""
+            local txt = (sampGetDialogText and sampGetDialogText()) or ""
+            local cleanCap = trim(stripColors(cap)):lower()
+            local cleanTxt = stripColors(txt):lower()
+
+            local isFishStart = (dlgId == 905) or (
+                cleanCap:find("fishing", 1, true)
+                and cleanTxt:find("something trigger your fishing pole", 1, true)
+            )
+
+            if isFishStart and (not Fish.startHandled or (now - Fish.lastDialogHandledTime) > 1.5) then
+                Fish.startHandled = true
+                Fish.lastDialogHandledTime = now
+                Fish.resetInput()
+                Fish.writeLog("INFO", "POLL_DLG_START id=" .. tostring(dlgId))
+
+                -- Kirim respon tombol Start (1) lewat jalur aman
+                pcall(sampSendDialogResponse, dlgId, 1, -1, "")
+                if sampCloseCurrentDialogWithButton then
+                    pcall(sampCloseCurrentDialogWithButton, 1)
+                end
+            end
+        end
+
         if Fish.releaseState == "WAIT_LIST_DELAY" and now >= Fish.releaseStateTimer then
             Fish.releaseState = "WAIT_LIST_FOR_RELEASE"
             Fish.releaseStateTimer = now + 6.0
