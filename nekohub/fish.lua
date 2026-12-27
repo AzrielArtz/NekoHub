@@ -1,5 +1,5 @@
 -- nekohub/fish.lua
--- Modul 1: Auto Fish v1.4.2-beta (SA-MP Addon Patch + Polling Fallback)
+-- Modul 1: Auto Fish v1.4.3-beta (SA-MP Addon Patch + Full Dialog Polling)
 return function(ctx)
     local imgui = ctx.imgui
     local ffi = ctx.ffi
@@ -25,6 +25,7 @@ return function(ctx)
         fishTime = 0,
         startHandled = false,
         lastDialogHandledTime = 0,
+        lastPollRelAt = 0,
         pendingDialog = nil,
         pendingChatCmd = nil,
         pendingChatTime = 0,
@@ -655,30 +656,45 @@ return function(ctx)
             end
         end
 
-        -- Bypass onShowDialog khusus SAMP Addon (polling langsung)
-        if Fish.enabled and Fish.releaseState == "IDLE" and sampIsDialogActive and sampIsDialogActive() then
+        -- Bypass onShowDialog khusus SAMP Addon (polling langsung untuk Start + Release Ikan)
+        if sampIsDialogActive and sampIsDialogActive() then
             local dlgId = (sampGetCurrentDialogId and sampGetCurrentDialogId()) or -1
+            local style = (sampGetCurrentDialogType and sampGetCurrentDialogType()) or -1
             local cap = (sampGetDialogCaption and sampGetDialogCaption()) or ""
             local txt = (sampGetDialogText and sampGetDialogText()) or ""
             local cleanCap = trim(stripColors(cap)):lower()
             local cleanTxt = stripColors(txt):lower()
 
-            local isFishStart = (dlgId == 905) or (
-                cleanCap:find("fishing", 1, true)
-                and cleanTxt:find("something trigger your fishing pole", 1, true)
-            )
-
-            if isFishStart and (not Fish.startHandled or (now - Fish.lastDialogHandledTime) > 1.5) then
-                Fish.startHandled = true
-                Fish.lastDialogHandledTime = now
-                Fish.resetInput()
-                Fish.writeLog("INFO", "POLL_DLG_START id=" .. tostring(dlgId))
-
-                -- Kirim respon tombol Start (1) lewat jalur aman
-                pcall(sampSendDialogResponse, dlgId, 1, -1, "")
-                if sampCloseCurrentDialogWithButton then
-                    pcall(sampCloseCurrentDialogWithButton, 1)
+            -- 1) Auto-klik tombol Start pada dialog Fishing
+            if Fish.enabled and Fish.releaseState == "IDLE" then
+                local isFishStart = (dlgId == 905) or (
+                    cleanCap:find("fishing", 1, true)
+                    and cleanTxt:find("something trigger your fishing pole", 1, true)
+                )
+                if isFishStart and (not Fish.startHandled or (now - Fish.lastDialogHandledTime) > 1.5) then
+                    Fish.startHandled = true
+                    Fish.lastDialogHandledTime = now
+                    Fish.resetInput()
+                    Fish.writeLog("INFO", "POLL_DLG_START id=" .. tostring(dlgId))
+                    pcall(sampSendDialogResponse, dlgId, 1, -1, "")
+                    if sampCloseCurrentDialogWithButton then
+                        pcall(sampCloseCurrentDialogWithButton, 1)
+                    end
                 end
+
+            -- 2) Auto-baca & auto-release pada dialog Loaded Fishes / Fish Menu / Konfirmasi
+            elseif Fish.releaseState ~= "IDLE" and not Fish.pendingDialog
+                and (not Fish.lastPollRelAt or (now - Fish.lastPollRelAt) > 0.45)
+            then
+                if style < 0 then
+                    if cleanCap:find("fish menu", 1, true) then
+                        style = 2
+                    elseif cleanCap:find("loaded", 1, true) or (cleanTxt:find("fish name", 1, true) and cleanTxt:find("weight", 1, true)) then
+                        style = 5
+                    end
+                end
+                Fish.lastPollRelAt = now
+                Fish.handleShowDialog(dlgId, style, cap, "", "", txt)
             end
         end
 
