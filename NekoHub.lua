@@ -1,4 +1,4 @@
-script_name("Lunar Pride Hub")
+script_name("Neko Hub")
 script_author("AzrielSulvi")
 script_version("1.1")
 
@@ -19,7 +19,7 @@ local CUSTOM_COMMANDS = {
 
     -- Command server yang dikirim otomatis oleh bot
     FISH_START = "/fish",   -- Perintah mulai memancing
-    FISH_LIST  = "/fishes", -- Default perintah buka daftar ikan
+    FISH_LIST  = "/myfish", -- Default perintah buka daftar ikan
 }
 
 -- Nama file config otomatis (settingan saja; ON/OFF bot selalu default OFF)
