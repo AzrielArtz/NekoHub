@@ -1,4 +1,4 @@
-hub_version=1.2.0-beta6
+hub_version=1.2.0-beta7
 fish_version=1.4.1-beta
 sweep_version=1.1.0
 pilot_version=1.1.0-beta
