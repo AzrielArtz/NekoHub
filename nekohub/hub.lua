@@ -315,37 +315,74 @@ local function readTextFile(path)
     return body and trim(body) or nil
 end
 
-Updater.localVer = readTextFile(resolveWorkFilePath("version.txt")) or "-"
-
-function Updater.downloadAsync(url, destPath, onDone)
-    if not downloadUrlToFile then
-        onDone(false, "Fungsi downloadUrlToFile tidak tersedia")
-        return
+local function safeReplaceFile(tmpPath, targetPath)
+    local check = io.open(targetPath, "r")
+    if check then
+        check:close()
+        pcall(os.remove, targetPath)
     end
-    local cacheBustUrl = url .. "?t=" .. tostring(os.time())
-    local okCall, errCall = pcall(downloadUrlToFile, cacheBustUrl, destPath, function(id, status, p1, p2)
-        -- 6 = STATUS_ENDDOWNLOADDATA di MoonLoader
+    local ok, err = os.rename(tmpPath, targetPath)
+    if ok then return true end
+    -- Fallback copy jika rename gagal di Windows
+    local fin = io.open(tmpPath, "rb")
+    if not fin then return false, err end
+    local data = fin:read("*a")
+    fin:close()
+    local fout = io.open(targetPath, "wb")
+    if not fout then return false, "gagal tulis file" end
+    fout:write(data)
+    fout:flush()
+    fout:close()
+    pcall(os.remove, tmpPath)
+    return true
+end
+
+local function downloadBlockingInThread(url, destPath, timeoutSec)
+    if not downloadUrlToFile then
+        return false, "no downloadUrlToFile"
+    end
+    local done, success = false, false
+    local bustUrl = url .. "?t=" .. tostring(os.time()) .. "_" .. tostring(math.random(100, 999))
+    local okCall, errCall = pcall(downloadUrlToFile, bustUrl, destPath, function(id, status)
+        -- 6 = STATUS_ENDDOWNLOADDATA di MoonLoader / MonetLoader
         if status == 6 then
-            onDone(true, nil)
-        elseif status == 4 or status == 5 then
-            -- 4 = error/selesai gagal di beberapa build
+            success = true
+            done = true
+        elseif status == 5 then
+            success = false
+            done = true
         end
     end)
     if not okCall then
-        onDone(false, tostring(errCall))
+        return false, tostring(errCall)
     end
+    local deadline = os.clock() + (timeoutSec or 12)
+    while not done and os.clock() < deadline do
+        wait(100)
+    end
+    if not done then
+        return false, "timeout"
+    end
+    local f = io.open(destPath, "r")
+    if f then f:close() return success, success and nil or "failed" end
+    return false, "file tidak terbuat"
 end
+
+Updater.localVer = readTextFile(resolveWorkFilePath("version.txt")) or "-"
 
 function Updater.checkAndUpdate()
     if Updater.busy then return end
     Updater.busy = true
     Updater.ok = true
-    Updater.statusText = "Mengecek version.txt di GitHub..."
-    Updater.localVer = readTextFile(resolveWorkFilePath("version.txt")) or "-"
+    Updater.statusText = "Mengecek version.txt..."
 
-    local tmpVer = resolveWorkFilePath("nekohub/_remote_version.txt")
-    Updater.downloadAsync(Updater.REPO_RAW_BASE .. "version.txt", tmpVer, function(okVer, errVer)
+    lua_thread.create(function()
+        Updater.localVer = readTextFile(resolveWorkFilePath("version.txt")) or "-"
+
+        local tmpVer = resolveWorkFilePath("nekohub/_remote_version.tmp")
+        local okVer, errVer = downloadBlockingInThread(Updater.REPO_RAW_BASE .. "version.txt", tmpVer, 10)
         if not okVer then
+            pcall(os.remove, tmpVer)
             Updater.busy = false
             Updater.ok = false
             Updater.statusText = "Gagal cek: " .. shortText(errVer or "offline", 28)
@@ -357,7 +394,7 @@ function Updater.checkAndUpdate()
         if not remote or remote == "" then
             Updater.busy = false
             Updater.ok = false
-            Updater.statusText = "version.txt di GitHub kosong/gagal dibaca"
+            Updater.statusText = "version.txt kosong/gagal dibaca"
             return
         end
 
@@ -369,43 +406,49 @@ function Updater.checkAndUpdate()
             return
         end
 
-        -- Ada update: download semua file satu per satu
-        local idx = 1
+        -- Jeda sebentar supaya handle download version.txt benar-benar lepas
+        wait(350)
+
         local total = #Updater.FILES
-        local function downloadNext()
-            if idx > total then
+        for idx, rel in ipairs(Updater.FILES) do
+            Updater.statusText = string.format("Download (%d/%d): %s", idx, total, rel)
+            local dest = resolveWorkFilePath(rel)
+            local tmpDest = dest .. ".tmp"
+
+            local okF, errF = downloadBlockingInThread(Updater.REPO_RAW_BASE .. rel, tmpDest, 15)
+            if not okF then
+                pcall(os.remove, tmpDest)
                 Updater.busy = false
-                Updater.ok = true
-                Updater.localVer = remote
-                Updater.statusText = "Update selesai! Reloading..."
-                sampAddChatMessage("[NekoHub] Update berhasil dari GitHub! Reloading script...", 0x55FF88)
-                pcall(Config.flush)
-                lua_thread.create(function()
-                    wait(800)
-                    if thisScript then
-                        thisScript():reload()
-                    end
-                end)
+                Updater.ok = false
+                Updater.statusText = "Gagal download " .. rel
+                sampAddChatMessage("[NekoHub] Gagal update " .. rel .. ": " .. tostring(errF), 0xFF5555)
                 return
             end
 
-            local rel = Updater.FILES[idx]
-            Updater.statusText = string.format("Download (%d/%d): %s", idx, total, rel)
-            local dest = resolveWorkFilePath(rel)
-            Updater.downloadAsync(Updater.REPO_RAW_BASE .. rel, dest, function(okF, errF)
-                if not okF then
-                    Updater.busy = false
-                    Updater.ok = false
-                    Updater.statusText = "Gagal download " .. rel
-                    sampAddChatMessage("[NekoHub] Gagal update " .. rel .. ": " .. tostring(errF), 0xFF5555)
-                    return
-                end
-                idx = idx + 1
-                downloadNext()
-            end)
+            local okRep, errRep = safeReplaceFile(tmpDest, dest)
+            if not okRep then
+                pcall(os.remove, tmpDest)
+                Updater.busy = false
+                Updater.ok = false
+                Updater.statusText = "Gagal replace " .. rel
+                sampAddChatMessage("[NekoHub] Gagal timpa " .. rel .. ": " .. tostring(errRep), 0xFF5555)
+                return
+            end
+
+            -- Jeda antar file biar tidak kena "device or resource busy"
+            wait(350)
         end
 
-        downloadNext()
+        Updater.busy = false
+        Updater.ok = true
+        Updater.localVer = remote
+        Updater.statusText = "Update selesai! Reloading..."
+        sampAddChatMessage("[NekoHub] Update berhasil dari GitHub! Reloading script...", 0x55FF88)
+        pcall(Config.flush)
+        wait(800)
+        if thisScript then
+            thisScript():reload()
+        end
     end)
 end
 
