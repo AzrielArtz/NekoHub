@@ -610,6 +610,20 @@ local function drawHomeTab()
     if imgui.Button(confirmReset and "KLIK LAGI: RESET DEFAULT##hub_resetcfg" or "RESET SETTING KE DEFAULT##hub_resetcfg", imgui.ImVec2(-1, 26 * AL_DPI_SCALE)) then
         if confirmReset then Config.resetDefaults() else Config.resetConfirmUntil = nowClk + 3.0 end
     end
+    imgui.Spacing()
+    imgui.Separator()
+    imgui.TextColored(imgui.ImVec4(0.45, 0.90, 1.0, 1.0), "UPDATE GITHUB")
+    imgui.TextDisabled("Lokal: " .. shortText(Updater.localVer, 24) .. " | Remote: " .. shortText(Updater.remoteVer, 24))
+    if Updater.busy then
+        imgui.TextColored(imgui.ImVec4(1.0, 0.78, 0.28, 1.0), "Status: " .. tostring(Updater.statusText))
+    elseif Updater.ok then
+        imgui.TextColored(imgui.ImVec4(0.35, 1.0, 0.55, 1.0), "Status: " .. tostring(Updater.statusText))
+    else
+        imgui.TextColored(imgui.ImVec4(1.0, 0.40, 0.40, 1.0), "Status: " .. tostring(Updater.statusText))
+    end
+    if imgui.Button(Updater.busy and "SEDANG UPDATE...##hub_upd" or "CEK & UPDATE GITHUB##hub_upd", imgui.ImVec2(-1, 28 * AL_DPI_SCALE)) then
+        Updater.checkAndUpdate()
+    end
 end
 
 -- ============================================================
