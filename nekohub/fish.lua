@@ -1,5 +1,5 @@
 -- nekohub/fish.lua
--- Modul 1: Auto Fish v1.4.3-beta (SA-MP Addon Patch + Full Dialog Polling)
+-- Modul 1: Auto Fish v1.4.4-beta (SA-MP Addon Patch + Full Dialog Polling + Debounce)
 return function(ctx)
     local imgui = ctx.imgui
     local ffi = ctx.ffi
@@ -425,7 +425,11 @@ return function(ctx)
         if not Fish.keys[clean] then Fish.resetInput() return end
         if Fish.currentLetter ~= clean then
             Fish.currentLetter = clean
-            Fish.nextInputTime = os.clock()
+            -- Jangan reset nextInputTime ke 0 agar tidak spam saat huruf masih diacak cepat
+            local minReady = os.clock() + 0.18
+            if Fish.nextInputTime < minReady then
+                Fish.nextInputTime = minReady
+            end
             Fish.letterEnteredAtSec = os.time()
             Fish.writeLog("INFO", "LETTER_SET: " .. clean)
         end
@@ -612,8 +616,8 @@ return function(ctx)
             Fish.startHandled = true
             Fish.lastDialogHandledTime = now
             Fish.resetInput()
-            Fish.queueDialogResponse(dialogId, 1, -1, "", 0.20)
-            return nil
+            Fish.queueDialogResponse(dialogId, 1, -1, "", 0.15)
+            return false
         end
     end
 
