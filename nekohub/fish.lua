@@ -596,12 +596,23 @@ return function(ctx)
             return false
         end
 
-        if Fish.enabled and Fish.releaseState == "IDLE" and dialogId == 905 and (not Fish.startHandled or (now - Fish.lastDialogHandledTime) > 1.0) then
+        local cleanTitle = trim(stripColors(title or "")):lower()
+        local cleanText  = stripColors(text or ""):lower()
+        local cleanBtn1  = trim(stripColors(button1 or "")):lower()
+        local isStartFishDlg = (dialogId == 905) or (
+            cleanTitle:find("fishing", 1, true)
+            and cleanText:find("something trigger your fishing pole", 1, true)
+            and cleanBtn1:find("start", 1, true)
+        )
+
+        if Fish.enabled and Fish.releaseState == "IDLE" and isStartFishDlg
+            and (not Fish.startHandled or (now - Fish.lastDialogHandledTime) > 1.0)
+        then
             Fish.startHandled = true
             Fish.lastDialogHandledTime = now
             Fish.resetInput()
-            Fish.queueDialogResponse(dialogId, 1, -1, "", 0.08)
-            return false
+            Fish.queueDialogResponse(dialogId, 1, -1, "", 0.20)
+            return nil
         end
     end
 
@@ -638,6 +649,10 @@ return function(ctx)
             local d = Fish.pendingDialog
             Fish.pendingDialog = nil
             sampSendDialogResponse(d.id, d.btn, d.listitem, d.input)
+            -- Fallback untuk SAMP Addon jika dialog masih terbuka
+            if sampIsDialogActive and sampIsDialogActive() and sampCloseCurrentDialogWithButton then
+                pcall(sampCloseCurrentDialogWithButton, d.btn)
+            end
         end
         if Fish.releaseState == "WAIT_LIST_DELAY" and now >= Fish.releaseStateTimer then
             Fish.releaseState = "WAIT_LIST_FOR_RELEASE"
