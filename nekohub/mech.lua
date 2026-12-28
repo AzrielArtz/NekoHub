@@ -489,7 +489,7 @@ return function(ctx)
     end
 
     -- ============================================================
-    -- AUTORP (TANPA LOCK PASSWORD & TANPA io.popen)
+    -- AUTORP (TANPA LOCK PASSWORD, AUTO-SCAN PC + FALLBACK _index.txt ANDROID)
     -- ============================================================
     local function getNearestVehicleName()
         if not isCharInAnyCar or not PLAYER_PED then return "Vehicle" end
@@ -567,35 +567,58 @@ return function(ctx)
     local function loadAutoRpList()
         ensureDir(AUTORP_DIR)
         Mech.autoRpList = {}
+        local seen = {}
+
+        local function tryLoadFile(fn)
+            fn = trim(tostring(fn or ""):gsub("\r", ""))
+            if fn == "" or fn == "_index.txt" or not fn:match("%.txt$") or seen[fn] then
+                return
+            end
+            local f = io.open(AUTORP_DIR .. fn, "r")
+            if not f then return end
+            seen[fn] = true
+            local name = f:read("*l") or fn:gsub("%.txt$", "")
+            local cmd = f:read("*l") or ""
+            local delay = tonumber(f:read("*l")) or 1500
+            local seqLines = {}
+            for sl in f:lines() do
+                table.insert(seqLines, tostring(sl):gsub("\r", ""))
+            end
+            f:close()
+            table.insert(Mech.autoRpList, {
+                filename = fn,
+                name = trim(name),
+                mainCmd = trim(cmd),
+                delay = clamp(delay, 100, 10000),
+                sequence = table.concat(seqLines, "\n"),
+            })
+        end
+
+        -- 1. Baca dari _index.txt dulu (fallback utama untuk Android/MonetLoader)
         local idxFile = io.open(AUTORP_INDEX, "r")
         if idxFile then
-            local seen = {}
             for line in idxFile:lines() do
-                local fn = trim(tostring(line):gsub("\r", ""))
-                if fn ~= "" and fn:match("%.txt$") and not seen[fn] then
-                    seen[fn] = true
-                    local f = io.open(AUTORP_DIR .. fn, "r")
-                    if f then
-                        local name = f:read("*l") or fn:gsub("%.txt$", "")
-                        local cmd = f:read("*l") or ""
-                        local delay = tonumber(f:read("*l")) or 1500
-                        local seqLines = {}
-                        for sl in f:lines() do table.insert(seqLines, tostring(sl):gsub("\r", "")) end
-                        f:close()
-                        table.insert(Mech.autoRpList, {
-                            filename = fn,
-                            name = trim(name),
-                            mainCmd = trim(cmd),
-                            delay = clamp(delay, 100, 10000),
-                            sequence = table.concat(seqLines, "\n"),
-                        })
-                    end
-                end
+                tryLoadFile(line)
             end
             idxFile:close()
         end
 
-        if #Mech.autoRpList == 0 then
+        -- 2. Scan langsung semua file .txt di folder autorp (PC Windows)
+        if package.config and package.config:sub(1, 1) == "\\" and io.popen then
+            local winDir = AUTORP_DIR:gsub("/", "\\")
+            local p = io.popen('dir /b "' .. winDir .. '*.txt" 2>nul')
+            if p then
+                for fn in p:lines() do
+                    tryLoadFile(fn)
+                end
+                p:close()
+            end
+        end
+
+        -- 3. Jika ada file yang ditemukan, sinkronkan _index.txt
+        if #Mech.autoRpList > 0 then
+            saveAutoRpIndex()
+        else
             local def = {
                 filename = "Repair Vehicle.txt",
                 name = "Repair Vehicle",
