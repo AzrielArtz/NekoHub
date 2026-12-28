@@ -12,6 +12,7 @@ local CUSTOM_COMMANDS = {
     HUB_FISH   = "afish",
     HUB_SWEEP  = "asweep",
     HUB_PILOT  = "apilot",
+    HUB_MECH   = "amech",
     FISH_START = "/fish",
     FISH_LIST  = "/myfish",
 }
@@ -94,6 +95,7 @@ local function readAllVersions()
         fish  = "unknown",
         sweep = "unknown",
         pilot = "unknown",
+        mech  = "unknown",
     }
     local path = resolveWorkFilePath("version.txt")
     local f = io.open(path, "r")
@@ -108,6 +110,7 @@ local function readAllVersions()
                 if k == "fish_version"  and v ~= "" then vers.fish  = v end
                 if k == "sweep_version" and v ~= "" then vers.sweep = v end
                 if k == "pilot_version" and v ~= "" then vers.pilot = v end
+                if k == "mech_version"  and v ~= "" then vers.mech  = v end
             end
         end
     end
@@ -223,6 +226,7 @@ local HUB_ALT_CMD    = normalizeChatCmd(CUSTOM_COMMANDS.HUB_ALT)
 local HUB_FISH_CMD   = normalizeChatCmd(CUSTOM_COMMANDS.HUB_FISH)
 local HUB_SWEEP_CMD  = normalizeChatCmd(CUSTOM_COMMANDS.HUB_SWEEP)
 local HUB_PILOT_CMD  = normalizeChatCmd(CUSTOM_COMMANDS.HUB_PILOT)
+local HUB_MECH_CMD   = normalizeChatCmd(CUSTOM_COMMANDS.HUB_MECH)
 local FISH_START_CMD = normalizeServerCmd(CUSTOM_COMMANDS.FISH_START, "/fish")
 local FISH_LIST_CMD  = normalizeServerCmd(CUSTOM_COMMANDS.FISH_LIST, "/fishes")
 
@@ -232,7 +236,7 @@ if modDir:sub(-1) ~= "/" and modDir:sub(-1) ~= "\\" then modDir = modDir .. "/" 
 local show = imgui.new.bool(false)
 local activePage = 0
 
-local Fish, Sweep, Pilot
+local Fish, Sweep, Pilot, Mech
 local modErrors = {}
 
 local Config = {
@@ -318,6 +322,7 @@ end
 Fish  = loadModule("fish")
 Sweep = loadModule("sweep")
 Pilot = loadModule("pilot")
+Mech  = loadModule("mech")
 
 -- ============================================================
 -- AUTO-UPDATER LANGSUNG DARI PANEL (GITHUB)
@@ -331,7 +336,64 @@ local Updater = {
         "nekohub/fish.lua",
         "nekohub/sweep.lua",
         "nekohub/pilot.lua",
+        "nekohub/mech.lua",
         "version.txt",
+    },
+    -- Aset gambar PNG untuk modul Mechanic (diunduh otomatis jika belum ada di client)
+    ASSETS = {
+        "nekohub/resource/wheels/access.png",
+        "nekohub/resource/wheels/ahab.png",
+        "nekohub/resource/wheels/atomic.png",
+        "nekohub/resource/wheels/classic.png",
+        "nekohub/resource/wheels/cutter.png",
+        "nekohub/resource/wheels/dollar.png",
+        "nekohub/resource/wheels/grove.png",
+        "nekohub/resource/wheels/import.png",
+        "nekohub/resource/wheels/mega.png",
+        "nekohub/resource/wheels/offroad.png",
+        "nekohub/resource/wheels/rimshine.png",
+        "nekohub/resource/wheels/shadow.png",
+        "nekohub/resource/wheels/switch.png",
+        "nekohub/resource/wheels/trance.png",
+        "nekohub/resource/wheels/twist.png",
+        "nekohub/resource/wheels/virtual.png",
+        "nekohub/resource/wheels/wires.png",
+        "nekohub/resource/paintjobs/blade_0.png",
+        "nekohub/resource/paintjobs/blade_1.png",
+        "nekohub/resource/paintjobs/blade_2.png",
+        "nekohub/resource/paintjobs/broadway_0.png",
+        "nekohub/resource/paintjobs/broadway_1.png",
+        "nekohub/resource/paintjobs/camper_van_0.png",
+        "nekohub/resource/paintjobs/elegy_0.png",
+        "nekohub/resource/paintjobs/elegy_1.png",
+        "nekohub/resource/paintjobs/elegy_2.png",
+        "nekohub/resource/paintjobs/flash_0.png",
+        "nekohub/resource/paintjobs/flash_1.png",
+        "nekohub/resource/paintjobs/flash_2.png",
+        "nekohub/resource/paintjobs/jester_0.png",
+        "nekohub/resource/paintjobs/jester_1.png",
+        "nekohub/resource/paintjobs/jester_2.png",
+        "nekohub/resource/paintjobs/remington_0.png",
+        "nekohub/resource/paintjobs/remington_1.png",
+        "nekohub/resource/paintjobs/remington_2.png",
+        "nekohub/resource/paintjobs/savanna_0.png",
+        "nekohub/resource/paintjobs/savanna_1.png",
+        "nekohub/resource/paintjobs/savanna_2.png",
+        "nekohub/resource/paintjobs/slamvan_0.png",
+        "nekohub/resource/paintjobs/slamvan_1.png",
+        "nekohub/resource/paintjobs/slamvan_2.png",
+        "nekohub/resource/paintjobs/stratum_0.png",
+        "nekohub/resource/paintjobs/stratum_1.png",
+        "nekohub/resource/paintjobs/stratum_2.png",
+        "nekohub/resource/paintjobs/sultan_0.png",
+        "nekohub/resource/paintjobs/sultan_1.png",
+        "nekohub/resource/paintjobs/sultan_2.png",
+        "nekohub/resource/paintjobs/tornado_0.png",
+        "nekohub/resource/paintjobs/tornado_1.png",
+        "nekohub/resource/paintjobs/tornado_2.png",
+        "nekohub/resource/paintjobs/uranus_0.png",
+        "nekohub/resource/paintjobs/uranus_1.png",
+        "nekohub/resource/paintjobs/uranus_2.png",
     },
     busy = false,
     statusText = "Siap cek update",
@@ -344,6 +406,33 @@ if Updater.REPO_RAW_BASE:sub(-1) ~= "/" then
     Updater.REPO_RAW_BASE = Updater.REPO_RAW_BASE .. "/"
 end
 
+local function ensureDir(path)
+    local clean = tostring(path or ""):gsub("\\", "/"):gsub("/+$", "")
+    if clean == "" then return end
+    if type(createDirectory) == "function" then
+        local ok = pcall(createDirectory, clean)
+        if ok then return end
+    end
+    if package.config and package.config:sub(1, 1) == "\\" then
+        pcall(os.execute, 'mkdir "' .. clean:gsub("/", "\\") .. '" >nul 2>nul')
+    else
+        pcall(os.execute, 'mkdir -p "' .. clean .. '" 2>/dev/null')
+    end
+end
+
+local function ensureParentDir(filePath)
+    local parent = tostring(filePath or ""):gsub("\\", "/"):match("^(.*)/[^/]+$")
+    if parent and parent ~= "" then
+        ensureDir(parent)
+    end
+end
+
+local function fileExistsBinary(path)
+    local f = io.open(path, "rb")
+    if f then f:close(); return true end
+    return false
+end
+
 local function readTextFile(path)
     local f = io.open(path, "r")
     if not f then return nil end
@@ -353,7 +442,7 @@ local function readTextFile(path)
 end
 
 local function safeReplaceFile(tmpPath, targetPath)
-    local check = io.open(targetPath, "r")
+    local check = io.open(targetPath, "rb")
     if check then
         check:close()
         pcall(os.remove, targetPath)
@@ -396,7 +485,7 @@ local function downloadBlockingInThread(url, destPath, timeoutSec)
     if not done then
         return false, "timeout"
     end
-    local f = io.open(destPath, "r")
+    local f = io.open(destPath, "rb")
     if f then f:close() return success, success and nil or "failed" end
     return false, "file tidak terbuat"
 end
@@ -413,6 +502,7 @@ function Updater.checkAndUpdate()
         Updater.localVer = readTextFile(resolveWorkFilePath("version.txt")) or "-"
 
         local tmpVer = resolveWorkFilePath("nekohub/_remote_version.tmp")
+        ensureParentDir(tmpVer)
         local okVer, errVer = downloadBlockingInThread(Updater.REPO_RAW_BASE .. "version.txt", tmpVer, 10)
         if not okVer then
             pcall(os.remove, tmpVer)
@@ -432,20 +522,47 @@ function Updater.checkAndUpdate()
         end
 
         Updater.remoteVer = remote
-        if remote == Updater.localVer then
+        local needCodeUpdate = (remote ~= Updater.localVer)
+
+        local queue = {}
+        if needCodeUpdate then
+            for _, rel in ipairs(Updater.FILES) do
+                table.insert(queue, { rel = rel, isAsset = false })
+            end
+        end
+
+        -- Cek aset PNG yang belum ada di client
+        local missingAssets = 0
+        for _, rel in ipairs(Updater.ASSETS) do
+            if not fileExistsBinary(resolveWorkFilePath(rel)) then
+                table.insert(queue, { rel = rel, isAsset = true })
+                missingAssets = missingAssets + 1
+            end
+        end
+
+        if #queue == 0 then
             Updater.busy = false
             Updater.ok = true
-            Updater.statusText = "Sudah versi terbaru!"
+            Updater.statusText = "Sudah terbaru & PNG lengkap!"
             return
+        end
+
+        -- Pastikan folder aset tersedia sebelum download PNG
+        if missingAssets > 0 then
+            ensureDir(resolveWorkFilePath("nekohub/resource"))
+            ensureDir(resolveWorkFilePath("nekohub/resource/wheels"))
+            ensureDir(resolveWorkFilePath("nekohub/resource/paintjobs"))
         end
 
         -- Jeda agar handle download version.txt dilepas
         wait(350)
 
-        local total = #Updater.FILES
-        for idx, rel in ipairs(Updater.FILES) do
+        local total = #queue
+        for idx, item in ipairs(queue) do
+            local rel = item.rel
             Updater.statusText = string.format("Download (%d/%d): %s", idx, total, rel)
             local dest = resolveWorkFilePath(rel)
+            ensureParentDir(dest)
             local tmpDest = dest .. ".tmp"
 
             local okF, errF = downloadBlockingInThread(Updater.REPO_RAW_BASE .. rel, tmpDest, 15)
@@ -469,14 +586,20 @@ function Updater.checkAndUpdate()
             end
 
             -- Jeda antar file biar tidak kena "device or resource busy"
-            wait(350)
+            wait(item.isAsset and 100 or 350)
         end
 
         Updater.busy = false
         Updater.ok = true
         Updater.localVer = remote
         Updater.statusText = "Update selesai! Reloading..."
-        sampAddChatMessage("[NekoHub] Update berhasil dari GitHub! Reloading script...", 0x55FF88)
+        if needCodeUpdate and missingAssets > 0 then
+            sampAddChatMessage(string.format("[NekoHub] Update & %d PNG selesai! Reloading script...", missingAssets), 0x55FF88)
+        elseif missingAssets > 0 then
+            sampAddChatMessage(string.format("[NekoHub] %d PNG selesai diunduh! Reloading script...", missingAssets), 0x55FF88)
+        else
+            sampAddChatMessage("[NekoHub] Update berhasil dari GitHub! Reloading script...", 0x55FF88)
+        end
         pcall(Config.flush)
         wait(800)
         if thisScript then
@@ -499,7 +622,7 @@ function Config.serialize()
         "# NekoHub Modular - Auto-Saved Config",
         "# Status ON/OFF bot tidak disimpan (default OFF saat load)",
     }
-    for _, mod in ipairs({ Fish, Sweep, Pilot }) do
+    for _, mod in ipairs({ Fish, Sweep, Pilot, Mech }) do
         if mod and mod.getConfigLines then
             local ok, ml = pcall(mod.getConfigLines)
             if ok and type(ml) == "table" then
@@ -599,7 +722,7 @@ function Config.load()
     end)
     pcall(function() f:close() end)
 
-    for _, mod in ipairs({ Fish, Sweep, Pilot }) do
+    for _, mod in ipairs({ Fish, Sweep, Pilot, Mech }) do
         if mod and mod.loadConfig then pcall(mod.loadConfig, parsed) end
     end
     Config.lastSavedBody = Config.serialize()
@@ -608,7 +731,7 @@ function Config.load()
 end
 
 function Config.resetDefaults()
-    for _, mod in ipairs({ Fish, Sweep, Pilot }) do
+    for _, mod in ipairs({ Fish, Sweep, Pilot, Mech }) do
         if mod and mod.resetConfig then pcall(mod.resetConfig) end
     end
     Config.resetConfirmUntil = 0
@@ -663,10 +786,16 @@ local function drawHomeTab()
         Pilot and string.format("Target: %s | Jarak: %.1f m | %d km/h", tostring(Pilot.lastTargetSource), Pilot.currentDist, Pilot.currentSpeedKmh) or "-",
         "p")
 
+    drawCard("mech", "MECHANIC HELPER " .. formatVer(VERSIONS.mech), imgui.ImVec4(1.0, 0.78, 0.28, 1.0), Mech, 4,
+        Mech and ("Status: " .. tostring(Mech.statusText) .. " | Calc: " .. shortText(Mech.lastCalcResult, 18)) or "-",
+        Mech and string.format("Log: %d Comp | %d Mat", Mech.totalLoggedComp, Mech.totalLoggedMat) or "-",
+        "m")
+
     if imgui.Button("MATIKAN SEMUA SCRIPT##hub_stopall", imgui.ImVec2(-1, 32 * AL_DPI_SCALE)) then
         if Fish then Fish.turnOff() end
         if Sweep then Sweep.turnOff() end
         if Pilot then Pilot.turnOff("Dihentikan (Matikan Semua)") end
+        if Mech then Mech.turnOff() end
     end
 
     imgui.Spacing()
@@ -707,13 +836,18 @@ end
 -- HOOK SAMP.EVENTS TERPUSAT
 -- ============================================================
 function sampev.onShowDialog(dialogId, style, title, button1, button2, text)
-    if not Fish then return nil end
-    local ok, res = pcall(Fish.handleShowDialog, dialogId, style, title, button1, button2, text)
-    if not ok then
-        Fish.writeLogThrottled("err_dlg", 3, "ERROR", "onShowDialog: " .. tostring(res))
-        return nil
+    if Fish then
+        local ok, res = pcall(Fish.handleShowDialog, dialogId, style, title, button1, button2, text)
+        if not ok then
+            Fish.writeLogThrottled("err_dlg", 3, "ERROR", "onShowDialog: " .. tostring(res))
+        elseif res ~= nil then
+            return res
+        end
     end
-    return res
+    if Mech then
+        pcall(Mech.handleShowDialog, dialogId, style, title, button1, button2, text)
+    end
+    return nil
 end
 
 function sampev.onShowTextDraw(id, data)
@@ -736,6 +870,21 @@ end
 
 function sampev.onServerMessage(color, text)
     if Fish then pcall(Fish.onServerMessage, color, text) end
+    if Mech then pcall(Mech.onServerMessage, color, text) end
+end
+
+function sampev.onSendCommand(command)
+    if Mech and Mech.enabled then
+        local ok, res = pcall(Mech.onSendCommand, command)
+        if ok and res == false then return false end
+    end
+end
+
+function sampev.onSendChat(text)
+    if Mech and Mech.enabled then
+        local ok, res = pcall(Mech.onSendChat, text)
+        if ok and res == false then return false end
+    end
 end
 
 function sampev.onSetCheckpoint(position, radius)
@@ -786,15 +935,18 @@ imgui.OnFrame(
         local fOn = Fish and Fish.enabled or false
         local sOn = Sweep and Sweep.enabled or false
         local pOn = Pilot and Pilot.enabled or false
+        local mOn = Mech and Mech.enabled or false
         imgui.TextColored(fOn and imgui.ImVec4(0.35, 1.0, 0.55, 1.0) or imgui.ImVec4(0.72, 0.65, 0.70, 1.0), fOn and "● Fish: ON" or "○ Fish: OFF")
         imgui.SameLine() imgui.TextDisabled("|") imgui.SameLine()
         imgui.TextColored(sOn and imgui.ImVec4(0.35, 1.0, 0.55, 1.0) or imgui.ImVec4(0.72, 0.65, 0.70, 1.0), sOn and "● Sweep: ON" or "○ Sweep: OFF")
         imgui.SameLine() imgui.TextDisabled("|") imgui.SameLine()
         imgui.TextColored(pOn and imgui.ImVec4(0.35, 1.0, 0.55, 1.0) or imgui.ImVec4(0.72, 0.65, 0.70, 1.0), pOn and "● Pilot: ON" or "○ Pilot: OFF")
+        imgui.SameLine() imgui.TextDisabled("|") imgui.SameLine()
+        imgui.TextColored(mOn and imgui.ImVec4(0.35, 1.0, 0.55, 1.0) or imgui.ImVec4(0.72, 0.65, 0.70, 1.0), mOn and "● Mech: ON" or "○ Mech: OFF")
         imgui.Separator()
 
         local sp = imgui.GetStyle().ItemSpacing.x
-        local navW = (imgui.GetContentRegionAvail().x - sp * 3) / 4
+        local navW = (imgui.GetContentRegionAvail().x - sp * 4) / 5
         if drawSelectButton("HOME##hubnav0", activePage == 0, navW, 30) then activePage = 0 end
         imgui.SameLine()
         if drawSelectButton("FISH##hubnav1", activePage == 1, navW, 30) then activePage = 1 end
@@ -802,6 +954,8 @@ imgui.OnFrame(
         if drawSelectButton("SWEEP##hubnav2", activePage == 2, navW, 30) then activePage = 2 end
         imgui.SameLine()
         if drawSelectButton("PILOT##hubnav3", activePage == 3, navW, 30) then activePage = 3 end
+        imgui.SameLine()
+        if drawSelectButton("MECH##hubnav4", activePage == 4, navW, 30) then activePage = 4 end
         imgui.Separator()
         imgui.Spacing()
 
@@ -811,14 +965,16 @@ imgui.OnFrame(
             if Fish then Fish.drawTab() else imgui.TextColored(imgui.ImVec4(1,0.4,0.4,1), tostring(modErrors.fish or "fish.lua gagal dimuat")) end
         elseif activePage == 2 then
             if Sweep then Sweep.drawTab() else imgui.TextColored(imgui.ImVec4(1,0.4,0.4,1), tostring(modErrors.sweep or "sweep.lua gagal dimuat")) end
-        else
+        elseif activePage == 3 then
             if Pilot then Pilot.drawTab() else imgui.TextColored(imgui.ImVec4(1,0.4,0.4,1), tostring(modErrors.pilot or "pilot.lua gagal dimuat")) end
+        else
+            if Mech then Mech.drawTab() else imgui.TextColored(imgui.ImVec4(1,0.4,0.4,1), tostring(modErrors.mech or "mech.lua gagal dimuat")) end
         end
 
         imgui.Spacing()
         imgui.Separator()
         imgui.TextColored(imgui.ImVec4(1.0, 0.38, 0.68, 1.0), "NEKOHUB MODULAR BETA - BY AzrielSulvi")
-        imgui.TextDisabled(formatVer(HUB_VERSION) .. " | fish.lua + sweep.lua + pilot.lua")
+        imgui.TextDisabled(formatVer(HUB_VERSION) .. " | fish.lua + sweep.lua + pilot.lua + mech.lua")
         imgui.End()
         imgui.PopStyleColor(11)
     end
@@ -867,6 +1023,7 @@ regCmd(HUB_ALT_CMD, function() show[0] = not show[0] end, HUB_MAIN_CMD == nil)
 regCmd(HUB_FISH_CMD, function() openHubPage(1) end, true)
 regCmd(HUB_SWEEP_CMD, function() openHubPage(2) end, true)
 regCmd(HUB_PILOT_CMD, function() openHubPage(3) end, true)
+regCmd(HUB_MECH_CMD, function() openHubPage(4) end, true)
 
 local cmdMsg = (#cmdListForMsg > 0) and table.concat(cmdListForMsg, " | ") or "/hub"
 sampAddChatMessage("[NekoHub " .. formatVer(HUB_VERSION) .. " Modular] Loaded! CMD: " .. cmdMsg, 0xFF61AD)
@@ -875,6 +1032,7 @@ pcall(addEventHandler, "onScriptTerminate", function(script)
     if (not thisScript) or script == thisScript() then
         if Sweep then pcall(Sweep.releaseDriveKeys) end
         if Pilot then pcall(Pilot.releaseDriveKeys) end
+        if Mech then pcall(Mech.flush) end
         pcall(Config.flush)
     end
 end)
@@ -913,6 +1071,10 @@ while true do
             Pilot.lastErr = tostring(errP)
             Pilot.lastLog = "ERR: " .. shortText(Pilot.lastErr, 28)
         end
+    end
+
+    if Mech then
+        pcall(Mech.tick)
     end
 
     pcall(Config.tick)

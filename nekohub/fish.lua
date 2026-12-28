@@ -1,5 +1,4 @@
 -- nekohub/fish.lua
--- Modul 1: Auto Fish v1.4.5-beta (SA-MP Addon Patch + Full Polling + Custom Click Slider)
 return function(ctx)
     local imgui = ctx.imgui
     local ffi = ctx.ffi
