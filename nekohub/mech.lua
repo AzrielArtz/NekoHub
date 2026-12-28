@@ -434,7 +434,8 @@ return function(ctx)
         Mech.totalLoggedMat = tonumber(f:read("*l")) or 0
         Mech.historyLog = {}
         for line in f:lines() do
-            local t = trim(tostring(line):gsub("\r", ""))
+            local cleanLine = tostring(line):gsub("\r", "")
+            local t = trim(cleanLine)
             if t ~= "" then table.insert(Mech.historyLog, t) end
         end
         f:close()
@@ -510,7 +511,7 @@ return function(ctx)
         local closestModel, closestDist = nil, 10.0
         for _, veh in ipairs(list) do
             if doesVehicleExist and doesVehicleExist(veh) then
-                local okC, vx, vy, vz = pcall(getCarCoordinates, veh)
+                local okC, vx, vy, vz = pcall(getCharCoordinates, veh)
                 if okC then
                     local dx, dy, dz = vx - myX, vy - myY, vz - myZ
                     local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
@@ -570,7 +571,8 @@ return function(ctx)
         local seen = {}
 
         local function tryLoadFile(fn)
-            fn = trim(tostring(fn or ""):gsub("\r", ""))
+            local cleanFn = tostring(fn or ""):gsub("\r", "")
+            fn = trim(cleanFn)
             if fn == "" or fn == "_index.txt" or not fn:match("%.txt$") or seen[fn] then
                 return
             end
@@ -582,7 +584,8 @@ return function(ctx)
             local delay = tonumber(f:read("*l")) or 1500
             local seqLines = {}
             for sl in f:lines() do
-                table.insert(seqLines, tostring(sl):gsub("\r", ""))
+                local cleanLine = tostring(sl):gsub("\r", "")
+                table.insert(seqLines, cleanLine)
             end
             f:close()
             table.insert(Mech.autoRpList, {
@@ -624,8 +627,6 @@ return function(ctx)
             end
         end
 
-        botNotify(string.format("{4DA6FF}[NekoHub Mech]{FFFFFF} AutoRP terbaca: %d | Path: %s", #Mech.autoRpList, AUTORP_DIR))
-
         -- 3. Jika ada file yang ditemukan, sinkronkan _index.txt
         if #Mech.autoRpList > 0 then
             saveAutoRpIndex()
@@ -642,6 +643,9 @@ return function(ctx)
                 saveAutoRpIndex()
             end
         end
+
+        Mech.rpStatus = string.format("Terbaca: %d | %s", #Mech.autoRpList, AUTORP_DIR)
+        botNotify(string.format("{4DA6FF}[NekoHub Mech]{FFFFFF} AutoRP terbaca: %d | Path: %s", #Mech.autoRpList, AUTORP_DIR))
 
         Mech.selectedRpIdx = (#Mech.autoRpList > 0) and 1 or 0
         syncUiFromSelectedRp()
@@ -1202,6 +1206,14 @@ return function(ctx)
     local function drawAutoRpTab()
         imgui.TextColored(imgui.ImVec4(1.0, 0.38, 0.68, 1.0), "AUTORP MANAGER (TANPA LOCK)")
 
+        if imgui.Button("REFRESH LIST##m_rpref", imgui.ImVec2(-1, 22 * AL_DPI_SCALE)) then
+            local ok, err = pcall(loadAutoRpList)
+            if not ok then
+                Mech.rpStatus = "ERR: " .. tostring(err)
+                botNotify("{FF4444}[NekoHub Mech ERR]{FFFFFF} " .. tostring(err))
+            end
+        end
+
         -- Panel pilihan placeholder jika ada AutoRP interaktif yang sedang menunggu
         if Mech.pendingRp and Mech.pickerMode then
             imgui.BeginChild("##m_rp_picker", imgui.ImVec2(-1, 155 * AL_DPI_SCALE), true)
@@ -1329,7 +1341,7 @@ return function(ctx)
             end
             if hasP then startRpPrompt(selRp) else executeRpSequence(selRp.sequence, selRp.delay, {}) end
         end
-        imgui.TextDisabled("Status: " .. shortText(Mech.rpStatus, 40))
+        imgui.TextDisabled("Status: " .. shortText(Mech.rpStatus, 46))
     end
 
     function Mech.drawTab()
@@ -1374,7 +1386,11 @@ return function(ctx)
 
     -- Muat data lokal saat modul diinisialisasi
     pcall(loadLogs)
-    pcall(loadAutoRpList)
+    local okRp, errRp = pcall(loadAutoRpList)
+    if not okRp then
+        Mech.rpStatus = "ERR: " .. tostring(errRp)
+        botNotify("{FF4444}[NekoHub Mech ERR]{FFFFFF} " .. tostring(errRp))
+    end
 
     return Mech
 end
