@@ -489,7 +489,7 @@ return function(ctx)
     end
 
     -- ============================================================
-    -- AUTORP (TANPA LOCK PASSWORD, AUTO-SCAN PC + FALLBACK _index.txt ANDROID)
+    -- AUTORP (TANPA LOCK PASSWORD, NATIVE LFS PC + FALLBACK _index.txt ANDROID)
     -- ============================================================
     local function getNearestVehicleName()
         if not isCharInAnyCar or not PLAYER_PED then return "Vehicle" end
@@ -603,10 +603,19 @@ return function(ctx)
             idxFile:close()
         end
 
-        -- 2. Scan langsung semua file .txt di folder autorp (PC Windows)
-        if package.config and package.config:sub(1, 1) == "\\" and io.popen then
+        -- 2. Scan langsung semua file .txt di folder autorp (Native lfs + fallback dir /b)
+        local okLfs, lfs = pcall(require, "lfs")
+        if okLfs and lfs and lfs.dir then
+            local cleanDir = normDirNoSlash(AUTORP_DIR)
+            local okIter, iter, dirObj = pcall(lfs.dir, cleanDir)
+            if okIter and iter then
+                for fn in iter, dirObj do
+                    tryLoadFile(fn)
+                end
+            end
+        elseif package.config and package.config:sub(1, 1) == "\\" and io.popen then
             local winDir = AUTORP_DIR:gsub("/", "\\")
-            local p = io.popen('dir /b "' .. winDir .. '*.txt" 2>nul')
+            local p = io.popen('cmd /c dir /b "' .. winDir .. '*.txt" 2>nul')
             if p then
                 for fn in p:lines() do
                     tryLoadFile(fn)
@@ -614,6 +623,8 @@ return function(ctx)
                 p:close()
             end
         end
+
+        botNotify(string.format("{4DA6FF}[NekoHub Mech]{FFFFFF} AutoRP terbaca: %d | Path: %s", #Mech.autoRpList, AUTORP_DIR))
 
         -- 3. Jika ada file yang ditemukan, sinkronkan _index.txt
         if #Mech.autoRpList > 0 then
