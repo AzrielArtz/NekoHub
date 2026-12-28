@@ -591,4 +591,519 @@ function Updater.checkAndUpdate()
             local rel = item.rel
             Updater.statusText = string.format("Download (%d/%d): %s", idx, total, rel)
             local dest = resolveWorkFilePath(rel)
- 
+            local tmpDest = dest .. ".tmp"
+
+            local okF, errF = downloadBlockingInThread(Updater.REPO_RAW_BASE .. rel, tmpDest, 15)
+            if not okF then
+                pcall(os.remove, tmpDest)
+                Updater.busy = false
+                Updater.ok = false
+                Updater.statusText = "Gagal download " .. rel
+                sampAddChatMessage("[NekoHub] Gagal update " .. rel .. ": " .. tostring(errF), 0xFF5555)
+                return
+            end
+
+            local okRep, errRep = safeReplaceFile(tmpDest, dest)
+            if not okRep then
+                pcall(os.remove, tmpDest)
+                Updater.busy = false
+                Updater.ok = false
+                Updater.statusText = "Gagal replace " .. rel
+                sampAddChatMessage("[NekoHub] Gagal timpa " .. rel .. ": " .. tostring(errRep), 0xFF5555)
+                return
+            end
+
+            -- Jeda antar file biar tidak kena "device or resource busy"
+            wait(item.isAsset and 100 or 350)
+        end
+
+        Updater.busy = false
+        Updater.ok = true
+        Updater.localVer = remote
+        Updater.statusText = "Update selesai! Reloading..."
+        if needCodeUpdate and missingAssets > 0 then
+            sampAddChatMessage(string.format("[NekoHub] Update & %d PNG selesai! Reloading script...", missingAssets), 0x55FF88)
+        elseif missingAssets > 0 then
+            sampAddChatMessage(string.format("[NekoHub] %d PNG selesai diunduh! Reloading script...", missingAssets), 0x55FF88)
+        else
+            sampAddChatMessage("[NekoHub] Update berhasil dari GitHub! Reloading script...", 0x55FF88)
+        end
+        pcall(Config.flush)
+        wait(800)
+        if thisScript then
+            thisScript():reload()
+        end
+    end)
+end
+
+-- ============================================================
+-- KONFIGURASI TERPUSAT (MODUL MENYUMBANG BARIS MASING-MASING)
+-- ============================================================
+function Config.resolvePath()
+    if Config.activePath then return Config.activePath end
+    Config.activePath = resolveWorkFilePath(Config.FILE_NAME)
+    return Config.activePath
+end
+
+function Config.serialize()
+    local lines = {
+        "# NekoHub Modular - Auto-Saved Config",
+        "# Status ON/OFF bot tidak disimpan (default OFF saat load)",
+    }
+    for _, mod in ipairs({ Fish, Sweep, Pilot, Mech }) do
+        if mod and mod.getConfigLines then
+            local ok, ml = pcall(mod.getConfigLines)
+            if ok and type(ml) == "table" then
+                for _, l in ipairs(ml) do table.insert(lines, l) end
+            end
+        end
+    end
+    return table.concat(lines, "\n") .. "\n"
+end
+
+function Config.writeFile(content)
+    local path = Config.resolvePath()
+    local f, err = io.open(path, "w")
+    if not f and path ~= Config.FILE_NAME then
+        f, err = io.open(Config.FILE_NAME, "w")
+        if f then Config.activePath = Config.FILE_NAME end
+    end
+    if not f then
+        Config.saveOk = false
+        Config.statusText = "Gagal simpan: " .. shortText(tostring(err or "io err"), 28)
+        return false
+    end
+    local okWrite = pcall(function() f:write(content) f:flush() end)
+    pcall(function() f:close() end)
+    if not okWrite then
+        Config.saveOk = false
+        Config.statusText = "Gagal tulis config"
+        return false
+    end
+    Config.lastSavedBody = content
+    Config.saveCount = Config.saveCount + 1
+    Config.saveOk = true
+    Config.dirty = false
+    Config.statusText = "Tersimpan (" .. os.date("%H:%M:%S") .. ")"
+    return true
+end
+
+function Config.markDirty()
+    Config.dirty = true
+    Config.dirtyAt = os.clock()
+end
+
+function Config.saveNow(force)
+    local body = Config.serialize()
+    if (not force) and body == Config.lastSavedBody then
+        Config.dirty = false
+        return true
+    end
+    return Config.writeFile(body)
+end
+
+function Config.flush()
+    local body = Config.serialize()
+    if body ~= Config.lastSavedBody or Config.dirty then
+        return Config.writeFile(body)
+    end
+    return true
+end
+
+function Config.tick()
+    local now = os.clock()
+    if Config.dirty then
+        if (now - Config.dirtyAt) >= Config.SAVE_DEBOUNCE_SEC then
+            Config.saveNow(false)
+            Config.lastCheckAt = now
+        end
+        return
+    end
+    if (now - Config.lastCheckAt) >= Config.CHECK_INTERVAL_SEC then
+        Config.lastCheckAt = now
+        local body = Config.serialize()
+        if body ~= Config.lastSavedBody then Config.writeFile(body) end
+    end
+end
+
+function Config.load()
+    local path = Config.resolvePath()
+    local f = io.open(path, "r")
+    if not f and path ~= Config.FILE_NAME then
+        f = io.open(Config.FILE_NAME, "r")
+        if f then Config.activePath = Config.FILE_NAME end
+    end
+    if not f then
+        Config.saveNow(true)
+        Config.statusText = "Default baru dibuat"
+        return
+    end
+    local parsed = {}
+    pcall(function()
+        for line in f:lines() do
+            local t = trim(tostring(line):gsub("\r$", ""))
+            if t ~= "" and t:sub(1, 1) ~= "#" then
+                local k, v = t:match("^([%w_]+)%s*=%s*(.*)$")
+                if k then parsed[k] = trim(v) end
+            end
+        end
+    end)
+    pcall(function() f:close() end)
+
+    for _, mod in ipairs({ Fish, Sweep, Pilot, Mech }) do
+        if mod and mod.loadConfig then pcall(mod.loadConfig, parsed) end
+    end
+    Config.lastSavedBody = Config.serialize()
+    Config.saveOk = true
+    Config.statusText = "Dimuat dari config"
+end
+
+function Config.resetDefaults()
+    for _, mod in ipairs({ Fish, Sweep, Pilot, Mech }) do
+        if mod and mod.resetConfig then pcall(mod.resetConfig) end
+    end
+    Config.resetConfirmUntil = 0
+    if Config.saveNow(true) then Config.statusText = "Direset ke default" end
+end
+
+-- ============================================================
+-- DASHBOARD HOME
+-- ============================================================
+local function drawHomeTab()
+    imgui.TextColored(imgui.ImVec4(1.0, 0.38, 0.68, 1.0), "DASHBOARD MODUL (MODULAR BETA)")
+    imgui.TextDisabled("Pilih modul di bawah atau gunakan tab di atas.")
+    imgui.Spacing()
+
+    local function drawCard(name, title, titleCol, mod, pageIdx, line1, line2, idPrefix)
+        imgui.BeginChild("##card_" .. idPrefix, imgui.ImVec2(-1, 102 * AL_DPI_SCALE), true)
+        imgui.TextColored(titleCol, title)
+        imgui.SameLine()
+        if mod then
+            imgui.TextColored(mod.enabled and imgui.ImVec4(0.35, 1.0, 0.55, 1.0) or imgui.ImVec4(1.0, 0.35, 0.40, 1.0), mod.enabled and "● ACTIVE" or "● OFF")
+            imgui.TextDisabled(line1)
+            imgui.TextDisabled(line2)
+            imgui.Spacing()
+            local bw = (imgui.GetContentRegionAvail().x - 6 * AL_DPI_SCALE) / 2
+            if imgui.Button(mod.enabled and ("MATIKAN##t_" .. idPrefix) or ("NYALAKAN##t_" .. idPrefix), imgui.ImVec2(bw, 26 * AL_DPI_SCALE)) then
+                mod.toggle()
+            end
+            imgui.SameLine()
+            if imgui.Button("BUKA PANEL##o_" .. idPrefix, imgui.ImVec2(bw, 26 * AL_DPI_SCALE)) then
+                activePage = pageIdx
+            end
+        else
+            imgui.TextColored(imgui.ImVec4(1.0, 0.4, 0.4, 1.0), "● ERR LOAD")
+            imgui.TextDisabled(shortText(modErrors[name] or "Modul tidak ditemukan", 42))
+        end
+        imgui.EndChild()
+        imgui.Spacing()
+    end
+
+    drawCard("fish", "AUTO FISH " .. formatVer(VERSIONS.fish), imgui.ImVec4(1.0, 0.38, 0.68, 1.0), Fish, 1,
+        Fish and ("Huruf: " .. (Fish.currentLetter or "-") .. " | Sent: " .. tostring(Fish.sentCount) .. " | Sync: " .. (Fish.lastSyncBytes and "OK" or "NO")) or "-",
+        Fish and ("Auto Release: " .. (Fish.autoRelease[0] and ("ON (< " .. tostring(Fish.minWeight[0]) .. "kg)") or "OFF") .. " | " .. tostring(Fish.releaseStatus)) or "-",
+        "f")
+
+    drawCard("sweep", "AUTO SWEEPER " .. formatVer(VERSIONS.sweep), imgui.ImVec4(1.0, 0.38, 0.68, 1.0), Sweep, 2,
+        Sweep and ("Status: " .. tostring(Sweep.statusText)) or "-",
+        Sweep and string.format("CP: %d selesai | Jarak: %.1f m | %d km/h", Sweep.cpCompleted, Sweep.currentDist, Sweep.currentSpeedKmh) or "-",
+        "s")
+
+    drawCard("pilot", "AUTO PILOT DRIVE " .. formatVer(VERSIONS.pilot), imgui.ImVec4(0.45, 0.90, 1.0, 1.0), Pilot, 3,
+        Pilot and ("Status: " .. tostring(Pilot.statusText) .. " | Depan: " .. tostring(Pilot.obstacleState)) or "-",
+        Pilot and string.format("Target: %s | Jarak: %.1f m | %d km/h", tostring(Pilot.lastTargetSource), Pilot.currentDist, Pilot.currentSpeedKmh) or "-",
+        "p")
+
+    drawCard("mech", "MECHANIC HELPER " .. formatVer(VERSIONS.mech), imgui.ImVec4(1.0, 0.78, 0.28, 1.0), Mech, 4,
+        Mech and ("Status: " .. tostring(Mech.statusText) .. " | Calc: " .. shortText(Mech.lastCalcResult, 18)) or "-",
+        Mech and string.format("Log: %d Comp | %d Mat", Mech.totalLoggedComp, Mech.totalLoggedMat) or "-",
+        "m")
+
+    if imgui.Button("MATIKAN SEMUA SCRIPT##hub_stopall", imgui.ImVec2(-1, 32 * AL_DPI_SCALE)) then
+        if Fish then Fish.turnOff() end
+        if Sweep then Sweep.turnOff() end
+        if Pilot then Pilot.turnOff("Dihentikan (Matikan Semua)") end
+        if Mech then Mech.turnOff() end
+    end
+
+    imgui.Spacing()
+    imgui.Separator()
+    imgui.TextColored(imgui.ImVec4(1.0, 0.38, 0.68, 1.0), "KONFIGURASI OTOMATIS")
+    if Config.dirty then
+        imgui.TextColored(imgui.ImVec4(1.0, 0.78, 0.28, 1.0), "Auto-Save: Menyimpan perubahan...")
+    elseif Config.saveOk then
+        imgui.TextColored(imgui.ImVec4(0.35, 1.0, 0.55, 1.0), "Auto-Save: " .. tostring(Config.statusText))
+    else
+        imgui.TextColored(imgui.ImVec4(1.0, 0.40, 0.40, 1.0), "Auto-Save: " .. tostring(Config.statusText))
+    end
+    imgui.TextDisabled("File: " .. Config.FILE_NAME .. " | Modul: nekohub/*.lua")
+
+    local nowClk = os.clock()
+    local confirmReset = nowClk < Config.resetConfirmUntil
+    if imgui.Button(confirmReset and "KLIK LAGI: RESET DEFAULT##hub_resetcfg" or "RESET SETTING KE DEFAULT##hub_resetcfg", imgui.ImVec2(-1, 26 * AL_DPI_SCALE)) then
+        if confirmReset then Config.resetDefaults() else Config.resetConfirmUntil = nowClk + 3.0 end
+    end
+
+    imgui.Spacing()
+    imgui.Separator()
+    imgui.TextColored(imgui.ImVec4(0.45, 0.90, 1.0, 1.0), "UPDATE GITHUB")
+    imgui.TextDisabled("Hub Lokal: " .. formatVer(HUB_VERSION) .. " | Remote: " .. shortText(Updater.remoteVer, 24))
+    if Updater.busy then
+        imgui.TextColored(imgui.ImVec4(1.0, 0.78, 0.28, 1.0), "Status: " .. tostring(Updater.statusText))
+    elseif Updater.ok then
+        imgui.TextColored(imgui.ImVec4(0.35, 1.0, 0.55, 1.0), "Status: " .. tostring(Updater.statusText))
+    else
+        imgui.TextColored(imgui.ImVec4(1.0, 0.40, 0.40, 1.0), "Status: " .. tostring(Updater.statusText))
+    end
+    if imgui.Button(Updater.busy and "SEDANG UPDATE...##hub_upd" or "CEK & UPDATE GITHUB##hub_upd", imgui.ImVec2(-1, 28 * AL_DPI_SCALE)) then
+        Updater.checkAndUpdate()
+    end
+end
+
+-- ============================================================
+-- HOOK SAMP.EVENTS TERPUSAT
+-- ============================================================
+function sampev.onShowDialog(dialogId, style, title, button1, button2, text)
+    if Fish then
+        local ok, res = pcall(Fish.handleShowDialog, dialogId, style, title, button1, button2, text)
+        if not ok then
+            Fish.writeLogThrottled("err_dlg", 3, "ERROR", "onShowDialog: " .. tostring(res))
+        elseif res ~= nil then
+            return res
+        end
+    end
+    if Mech then
+        pcall(Mech.handleShowDialog, dialogId, style, title, button1, button2, text)
+    end
+    return nil
+end
+
+function sampev.onShowTextDraw(id, data)
+    if not Fish or not data or not data.text then return end
+    pcall(function()
+        if id == 2117 then Fish.detectLetter(data.text) else Fish.checkAltTd(id, data.text) end
+    end)
+end
+
+function sampev.onTextDrawSetString(id, text)
+    if not Fish then return end
+    pcall(function()
+        if id == 2117 then Fish.detectLetter(text) else Fish.checkAltTd(id, text) end
+    end)
+end
+
+function sampev.onTextDrawHide(id)
+    if Fish and id == 2117 then pcall(Fish.resetInput) end
+end
+
+function sampev.onServerMessage(color, text)
+    if Fish then pcall(Fish.onServerMessage, color, text) end
+    if Mech then pcall(Mech.onServerMessage, color, text) end
+end
+
+function sampev.onSendCommand(command)
+    if Mech and Mech.enabled then
+        local ok, res = pcall(Mech.onSendCommand, command)
+        if ok and res == false then return false end
+    end
+end
+
+function sampev.onSendChat(text)
+    if Mech and Mech.enabled then
+        local ok, res = pcall(Mech.onSendChat, text)
+        if ok and res == false then return false end
+    end
+end
+
+function sampev.onSetCheckpoint(position, radius)
+    if not position then return end
+    if Sweep then pcall(Sweep.handleNewCheckpoint, position.x, position.y, position.z, radius, "NORMAL", nil, nil, nil) end
+    if Pilot then pcall(Pilot.handleNewCheckpoint, position.x, position.y, position.z, radius, "NORMAL", nil, nil, nil) end
+end
+
+function sampev.onDisableCheckpoint()
+    if Sweep then pcall(Sweep.handleDisableCheckpoint, "NORMAL") end
+    if Pilot then pcall(Pilot.handleDisableCheckpoint, "NORMAL") end
+end
+
+function sampev.onSetRaceCheckpoint(cpType, position, nextPosition, size)
+    if not position then return end
+    local nx, ny, nz = nil, nil, nil
+    if nextPosition then nx, ny, nz = nextPosition.x, nextPosition.y, nextPosition.z end
+    if Sweep then pcall(Sweep.handleNewCheckpoint, position.x, position.y, position.z, size, "RACE", nx, ny, nz) end
+    if Pilot then pcall(Pilot.handleNewCheckpoint, position.x, position.y, position.z, size, "RACE", nx, ny, nz) end
+end
+
+function sampev.onDisableRaceCheckpoint()
+    if Sweep then pcall(Sweep.handleDisableCheckpoint, "RACE") end
+    if Pilot then pcall(Pilot.handleDisableCheckpoint, "RACE") end
+end
+
+-- ============================================================
+-- UI PANEL UTAMA
+-- ============================================================
+imgui.OnFrame(
+    function() return show[0] end,
+    function()
+        imgui.SetNextWindowSize(imgui.ImVec2(355 * AL_DPI_SCALE, 0), imgui.Cond.FirstUseEver)
+        imgui.PushStyleColor(imgui.Col.WindowBg, imgui.ImVec4(0.055, 0.035, 0.055, 1.0))
+        imgui.PushStyleColor(imgui.Col.TitleBg, imgui.ImVec4(0.20, 0.055, 0.13, 1.0))
+        imgui.PushStyleColor(imgui.Col.TitleBgActive, imgui.ImVec4(0.48, 0.08, 0.27, 1.0))
+        imgui.PushStyleColor(imgui.Col.FrameBg, imgui.ImVec4(0.16, 0.075, 0.12, 1.0))
+        imgui.PushStyleColor(imgui.Col.FrameBgHovered, imgui.ImVec4(0.35, 0.10, 0.22, 1.0))
+        imgui.PushStyleColor(imgui.Col.FrameBgActive, imgui.ImVec4(0.50, 0.12, 0.30, 1.0))
+        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.55, 0.10, 0.32, 1.0))
+        imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.75, 0.18, 0.45, 1.0))
+        imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.90, 0.25, 0.55, 1.0))
+        imgui.PushStyleColor(imgui.Col.SliderGrab, imgui.ImVec4(1.0, 0.30, 0.62, 1.0))
+        imgui.PushStyleColor(imgui.Col.SliderGrabActive, imgui.ImVec4(1.0, 0.48, 0.72, 1.0))
+
+        imgui.Begin("NEKOHUB BETA BY AzrielSulvi", show)
+
+        local fOn = Fish and Fish.enabled or false
+        local sOn = Sweep and Sweep.enabled or false
+        local pOn = Pilot and Pilot.enabled or false
+        local mOn = Mech and Mech.enabled or false
+        imgui.TextColored(fOn and imgui.ImVec4(0.35, 1.0, 0.55, 1.0) or imgui.ImVec4(0.72, 0.65, 0.70, 1.0), fOn and "● Fish: ON" or "○ Fish: OFF")
+        imgui.SameLine() imgui.TextDisabled("|") imgui.SameLine()
+        imgui.TextColored(sOn and imgui.ImVec4(0.35, 1.0, 0.55, 1.0) or imgui.ImVec4(0.72, 0.65, 0.70, 1.0), sOn and "● Sweep: ON" or "○ Sweep: OFF")
+        imgui.SameLine() imgui.TextDisabled("|") imgui.SameLine()
+        imgui.TextColored(pOn and imgui.ImVec4(0.35, 1.0, 0.55, 1.0) or imgui.ImVec4(0.72, 0.65, 0.70, 1.0), pOn and "● Pilot: ON" or "○ Pilot: OFF")
+        imgui.SameLine() imgui.TextDisabled("|") imgui.SameLine()
+        imgui.TextColored(mOn and imgui.ImVec4(0.35, 1.0, 0.55, 1.0) or imgui.ImVec4(0.72, 0.65, 0.70, 1.0), mOn and "● Mech: ON" or "○ Mech: OFF")
+        imgui.Separator()
+
+        local sp = imgui.GetStyle().ItemSpacing.x
+        local navW = (imgui.GetContentRegionAvail().x - sp * 4) / 5
+        if drawSelectButton("HOME##hubnav0", activePage == 0, navW, 30) then activePage = 0 end
+        imgui.SameLine()
+        if drawSelectButton("FISH##hubnav1", activePage == 1, navW, 30) then activePage = 1 end
+        imgui.SameLine()
+        if drawSelectButton("SWEEP##hubnav2", activePage == 2, navW, 30) then activePage = 2 end
+        imgui.SameLine()
+        if drawSelectButton("PILOT##hubnav3", activePage == 3, navW, 30) then activePage = 3 end
+        imgui.SameLine()
+        if drawSelectButton("MECH##hubnav4", activePage == 4, navW, 30) then activePage = 4 end
+        imgui.Separator()
+        imgui.Spacing()
+
+        if activePage == 0 then
+            drawHomeTab()
+        elseif activePage == 1 then
+            if Fish then Fish.drawTab() else imgui.TextColored(imgui.ImVec4(1,0.4,0.4,1), tostring(modErrors.fish or "fish.lua gagal dimuat")) end
+        elseif activePage == 2 then
+            if Sweep then Sweep.drawTab() else imgui.TextColored(imgui.ImVec4(1,0.4,0.4,1), tostring(modErrors.sweep or "sweep.lua gagal dimuat")) end
+        elseif activePage == 3 then
+            if Pilot then Pilot.drawTab() else imgui.TextColored(imgui.ImVec4(1,0.4,0.4,1), tostring(modErrors.pilot or "pilot.lua gagal dimuat")) end
+        else
+            if Mech then Mech.drawTab() else imgui.TextColored(imgui.ImVec4(1,0.4,0.4,1), tostring(modErrors.mech or "mech.lua gagal dimuat")) end
+        end
+
+        imgui.Spacing()
+        imgui.Separator()
+        imgui.TextColored(imgui.ImVec4(1.0, 0.38, 0.68, 1.0), "NEKOHUB MODULAR BETA - BY AzrielSulvi")
+        imgui.TextDisabled(formatVer(HUB_VERSION) .. " | fish.lua + sweep.lua + pilot.lua + mech.lua")
+        imgui.End()
+        imgui.PopStyleColor(11)
+    end
+)
+
+-- ============================================================
+-- STARTUP & MAIN LOOP
+-- ============================================================
+local function openHubPage(page)
+    if show[0] and activePage == page then show[0] = false else activePage = page; show[0] = true end
+end
+
+pcall(function()
+    math.randomseed((os.time() % 1000000000) + math.floor((os.clock() % 1) * 100000))
+    math.random(); math.random()
+end)
+
+pcall(Config.load)
+
+if Fish then
+    Fish.writeLog("INFO", "=== NEKOHUB MODULAR " .. formatVer(HUB_VERSION) .. " LOADED ===")
+end
+
+local okEvt, errEvt = pcall(addEventHandler, "onSendPacket", function(id, bs)
+    if id == 207 and Fish then
+        local okCap, errCap = pcall(Fish.captureSyncPacket, bs)
+        if not okCap then Fish.writeLogThrottled("cap_err", 5, "ERROR", "captureSyncPacket: " .. tostring(errCap)) end
+    end
+end)
+if not okEvt and Fish then
+    Fish.writeLog("ERROR", "addEventHandler onSendPacket gagal: " .. tostring(errEvt))
+end
+
+local registeredCmds, cmdListForMsg = {}, {}
+local function regCmd(cmd, fn, showInMsg)
+    if not cmd or cmd == "" then return end
+    local key = cmd:lower()
+    if registeredCmds[key] then return end
+    registeredCmds[key] = true
+    sampRegisterChatCommand(cmd, fn)
+    if showInMsg then table.insert(cmdListForMsg, "/" .. cmd) end
+end
+
+regCmd(HUB_MAIN_CMD, function() show[0] = not show[0] end, true)
+regCmd(HUB_ALT_CMD, function() show[0] = not show[0] end, HUB_MAIN_CMD == nil)
+regCmd(HUB_FISH_CMD, function() openHubPage(1) end, true)
+regCmd(HUB_SWEEP_CMD, function() openHubPage(2) end, true)
+regCmd(HUB_PILOT_CMD, function() openHubPage(3) end, true)
+regCmd(HUB_MECH_CMD, function() openHubPage(4) end, true)
+
+local cmdMsg = (#cmdListForMsg > 0) and table.concat(cmdListForMsg, " | ") or "/hub"
+sampAddChatMessage("[NekoHub " .. formatVer(HUB_VERSION) .. " Modular] Loaded! CMD: " .. cmdMsg, 0xFF61AD)
+
+pcall(addEventHandler, "onScriptTerminate", function(script)
+    if (not thisScript) or script == thisScript() then
+        if Sweep then pcall(Sweep.releaseDriveKeys) end
+        if Pilot then pcall(Pilot.releaseDriveKeys) end
+        if Mech then pcall(Mech.flush) end
+        pcall(Config.flush)
+    end
+end)
+
+while true do
+    wait(10)
+    local now = os.clock()
+
+    if Fish then
+        Fish.mainTicks = Fish.mainTicks + 1
+        Fish.lastMainTime = os.time()
+        local okF, errF = pcall(Fish.tick)
+        if not okF then
+            Fish.mainErrCount = Fish.mainErrCount + 1
+            Fish.lastMainErr = tostring(errF)
+            Fish.lastSendStatus = "MAIN_ERR"
+            Fish.writeLogThrottled("main_err", 2, "ERROR", "FISH_LOOP_ERR: " .. Fish.lastMainErr)
+        end
+    end
+
+    if Sweep and (now - Sweep.lastTickAt) >= 0.02 then
+        Sweep.lastTickAt = now
+        local okS, errS = pcall(Sweep.tick)
+        if not okS then
+            Sweep.errCount = Sweep.errCount + 1
+            Sweep.lastErr = tostring(errS)
+            Sweep.lastAiLog = "ERR: " .. shortText(Sweep.lastErr, 28)
+        end
+    end
+
+    if Pilot and (now - Pilot.lastTickAt) >= 0.02 then
+        Pilot.lastTickAt = now
+        local okP, errP = pcall(Pilot.tick)
+        if not okP then
+            Pilot.errCount = Pilot.errCount + 1
+            Pilot.lastErr = tostring(errP)
+            Pilot.lastLog = "ERR: " .. shortText(Pilot.lastErr, 28)
+        end
+    end
+
+    if Mech then
+        pcall(Mech.tick)
+    end
+
+    pcall(Config.tick)
+end
