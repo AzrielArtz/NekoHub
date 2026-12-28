@@ -283,6 +283,7 @@ return function(ctx)
 
         -- Live data repair
         serviceDetected = false,
+        lastVehicleName = nil,
         lastCompEngine = 0,
         lastCompBody = 0,
         lastCompTire = 0,
@@ -493,37 +494,50 @@ return function(ctx)
     -- AUTORP (TANPA LOCK PASSWORD, NATIVE LFS PC + FALLBACK _index.txt ANDROID)
     -- ============================================================
     local function getNearestVehicleName()
-        if not isCharInAnyCar or not PLAYER_PED then return "Vehicle" end
-        local okIn, inCar = pcall(isCharInAnyCar, PLAYER_PED)
-        if okIn and inCar then
-            local okVeh, veh = pcall(storeCarCharIsInNoSave, PLAYER_PED)
-            if okVeh and veh and doesVehicleExist and doesVehicleExist(veh) then
-                local okM, model = pcall(getCarModel, veh)
-                if okM and model then return VEHICLE_NAMES[model] or "Vehicle" end
-            end
-            return "Vehicle"
-        end
-        if not getCharCoordinates or not getAllVehicles then return "Vehicle" end
-        local okP, myX, myY, myZ = pcall(getCharCoordinates, PLAYER_PED)
-        if not okP then return "Vehicle" end
-        local okAll, list = pcall(getAllVehicles)
-        if not okAll or type(list) ~= "table" then return "Vehicle" end
-        local closestModel, closestDist = nil, 10.0
-        for _, veh in ipairs(list) do
-            if doesVehicleExist and doesVehicleExist(veh) then
-                local okC, vx, vy, vz = pcall(getCharCoordinates, veh)
-                if okC then
-                    local dx, dy, dz = vx - myX, vy - myY, vz - myZ
-                    local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
-                    if dist < closestDist then
-                        closestDist = dist
-                        local okM, model = pcall(getCarModel, veh)
-                        if okM then closestModel = model end
-                    end
+        -- 1. Jika player sedang di dalam kendaraan
+        if isCharInAnyCar and PLAYER_PED then
+            local okIn, inCar = pcall(isCharInAnyCar, PLAYER_PED)
+            if okIn and inCar then
+                local okVeh, veh = pcall(storeCarCharIsInNoSave, PLAYER_PED)
+                if okVeh and veh and doesVehicleExist and doesVehicleExist(veh) then
+                    local okM, model = pcall(getCarModel, veh)
+                    if okM and model then return VEHICLE_NAMES[model] or "Vehicle" end
                 end
             end
         end
-        return (closestModel and VEHICLE_NAMES[closestModel]) or "Vehicle"
+
+        -- 2. Cari kendaraan terdekat di sekitar player (wajib getCarCoordinates)
+        if getCharCoordinates and getCarCoordinates and getAllVehicles and PLAYER_PED then
+            local okP, myX, myY, myZ = pcall(getCharCoordinates, PLAYER_PED)
+            local okAll, list = pcall(getAllVehicles)
+            if okP and okAll and type(list) == "table" then
+                local closestModel, closestDist = nil, 15.0
+                for _, veh in ipairs(list) do
+                    if doesVehicleExist and doesVehicleExist(veh) then
+                        local okC, vx, vy, vz = pcall(getCarCoordinates, veh)
+                        if okC and vx and vy and vz then
+                            local dx, dy, dz = vx - myX, vy - myY, vz - myZ
+                            local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+                            if dist < closestDist then
+                                closestDist = dist
+                                local okM, model = pcall(getCarModel, veh)
+                                if okM and model then closestModel = model end
+                            end
+                        end
+                    end
+                end
+                if closestModel and VEHICLE_NAMES[closestModel] then
+                    return VEHICLE_NAMES[closestModel]
+                end
+            end
+        end
+
+        -- 3. Fallback: ambil dari pesan [Mechanic] You're now starts checking ...
+        if Mech.lastVehicleName and Mech.lastVehicleName ~= "" then
+            return Mech.lastVehicleName
+        end
+
+        return "Vehicle"
     end
 
     local function saveAutoRpIndex()
@@ -951,6 +965,16 @@ return function(ctx)
     function Mech.onServerMessage(color, text)
         if not Mech.enabled then return end
         local clean = stripColors(text or "")
+
+        local checkedVeh = clean:match("%[Mechanic%]%s*You're now starts checking%s+(.+)$")
+            or clean:match("%[Mechanic%]%s*Your%s+(.-)%s+is on process checked")
+        if checkedVeh then
+            checkedVeh = trim(checkedVeh)
+            if checkedVeh ~= "" then
+                Mech.lastVehicleName = checkedVeh
+            end
+        end
+
         if not clean:match("^%s*%[Workshop%]") then return end
 
         if Mech.autoLogComp[0] and clean:find("You've used", 1, true) and clean:find("component", 1, true) and clean:find("from Workshop", 1, true) then
