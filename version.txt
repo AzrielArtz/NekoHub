@@ -2,4 +2,4 @@ hub_version=1.4
 fish_version=1.4.4
 sweep_version=1.1.0
 pilot_version=1.1.0-beta
-mech_version=1.0.0
+mech_version=1.1.0
