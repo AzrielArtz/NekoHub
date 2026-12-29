@@ -1,5 +1,5 @@
 -- nekohub/hub.lua
--- Core Hub: shared helpers, Config, UI frame, samp.events, module loader, auto-updater, anti-afk, main loop.
+-- Core Hub: shared helpers, Config, UI frame, samp.events, module loader, auto-updater, anti-afk (auto /afk), main loop.
 local loaderEnv = ... or {}
 
 local imgui  = require "mimgui"
@@ -23,6 +23,13 @@ if AL_DPI_SCALE <= 0 then AL_DPI_SCALE = 1.0 end
 
 local function stripColors(s)
     return tostring(s or ""):gsub("{%x%x%x%x%x%x}", "")
+end
+
+local function stripGtaTags(s)
+    s = tostring(s or "")
+    s = s:gsub("{%x%x%x%x%x%x}", "")
+    s = s:gsub("~.-~", "")
+    return s
 end
 
 local function trim(s)
@@ -145,46 +152,98 @@ local function drawSelectButton(label, selected, width, height)
 end
 
 -- ============================================================
--- ANTI-AFK (BOLAK-BALIK MAJU/MUNDUR - MONETLOADER & PC)
+-- ANTI-AFK (AUTO CMD /afk <kode> + OPSIONAL BOLAK-BALIK)
 -- ============================================================
 local AntiAfk = {
-    enabled  = imgui.new.bool(false), -- default OFF saat load
-    interval = imgui.new.int(60),     -- detik (default 1 menit)
-    duration = imgui.new.int(300),    -- ms (default 300ms langkah tipis)
-    stepBack = false,
-    nextTick = 0,
-    stepping = false,
-    stepCount = 0,
-    statusText = "Nonaktif",
+    enabled     = imgui.new.bool(false), -- default OFF saat load
+    autoCmd     = imgui.new.bool(true),  -- otomatis kirim /afk <kode>
+    autoMove    = imgui.new.bool(false), -- opsional: gerak bolak-balik
+    interval    = imgui.new.int(60),     -- detik (untuk gerak bolak-balik)
+    duration    = imgui.new.int(300),    -- ms (untuk gerak bolak-balik)
+    stepBack    = false,
+    nextTick    = 0,
+    stepping    = false,
+    stepCount   = 0,
+    cmdCount    = 0,
+    lastCode    = "-",
+    lastSentAt  = 0,
+    sending     = false,
+    inAfkMode   = false,
+    statusText  = "Nonaktif",
 }
 
 function AntiAfk.turnOff()
     AntiAfk.enabled[0] = false
     AntiAfk.nextTick = 0
     AntiAfk.stepBack = false
+    AntiAfk.sending = false
+    AntiAfk.inAfkMode = false
     AntiAfk.statusText = "Nonaktif"
+end
+
+function AntiAfk.checkText(text)
+    if not AntiAfk.enabled[0] or not AntiAfk.autoCmd[0] then return end
+    local clean = stripGtaTags(text):lower()
+    if clean == "" then return end
+
+    -- Deteksi kode: "type /afk 6279 to leave afk mode"
+    local code = clean:match("/afk%s+(%d+)")
+    if not code then return end
+
+    local now = os.clock()
+    if AntiAfk.sending then return end
+    if code == AntiAfk.lastCode and (now - AntiAfk.lastSentAt) < 5.0 then return end
+
+    AntiAfk.sending = true
+    AntiAfk.inAfkMode = true
+    AntiAfk.lastCode = code
+    AntiAfk.statusText = "Deteksi kode: /afk " .. code
+
+    lua_thread.create(function()
+        -- Jeda acak singkat biar tidak terlihat instan seperti bot
+        wait(math.random(1200, 2200))
+        if AntiAfk.enabled[0] and AntiAfk.autoCmd[0] then
+            sampSendChat("/afk " .. code)
+            AntiAfk.lastSentAt = os.clock()
+            AntiAfk.cmdCount = AntiAfk.cmdCount + 1
+            AntiAfk.statusText = "Terkirim: /afk " .. code
+            sampAddChatMessage("{00FF00}[NekoHub]{FFFFFF} Auto-AFK kirim: /afk " .. code, -1)
+        end
+        wait(2000)
+        AntiAfk.sending = false
+    end)
+end
+
+function AntiAfk.onServerMessage(text)
+    if not AntiAfk.enabled[0] then return end
+    local clean = stripGtaTags(text):lower()
+    if clean:find("entering afk mode", 1, true) then
+        AntiAfk.inAfkMode = true
+        AntiAfk.statusText = "Masuk AFK, menunggu kode..."
+    elseif clean:find("leaving from afk mode", 1, true) then
+        AntiAfk.inAfkMode = false
+        AntiAfk.statusText = "Keluar dari AFK Mode!"
+    end
 end
 
 function AntiAfk.doStep()
     if AntiAfk.stepping then return end
     if isCharInAnyCar(PLAYER_PED) then
-        AntiAfk.statusText = "Skip (di dalam kendaraan)"
+        AntiAfk.statusText = "Skip gerak (di kendaraan)"
         return
     end
     if sampIsChatInputActive() or sampIsDialogActive() then
-        AntiAfk.statusText = "Skip (chat/dialog aktif)"
+        AntiAfk.statusText = "Skip gerak (chat/dialog aktif)"
         return
     end
 
     AntiAfk.stepping = true
     lua_thread.create(function()
         local dir = AntiAfk.stepBack and 128 or -128
-        local dirLabel = AntiAfk.stepBack and "Mundur" or "Maju"
         local dur = clamp(AntiAfk.duration[0], 150, 800)
         local endTime = os.clock() + (dur / 1000)
 
-        AntiAfk.statusText = "Gerak: " .. dirLabel
-        while os.clock() < endTime and AntiAfk.enabled[0] do
+        while os.clock() < endTime and AntiAfk.enabled[0] and AntiAfk.autoMove[0] do
             setGameKeyState(1, dir)
             wait(0)
         end
@@ -193,7 +252,6 @@ function AntiAfk.doStep()
         AntiAfk.stepBack = not AntiAfk.stepBack
         AntiAfk.stepCount = AntiAfk.stepCount + 1
         AntiAfk.stepping = false
-        AntiAfk.statusText = AntiAfk.enabled[0] and ("Terakhir: " .. dirLabel) or "Nonaktif"
     end)
 end
 
@@ -203,12 +261,15 @@ function AntiAfk.tick(now)
         AntiAfk.stepBack = false
         return
     end
-    if AntiAfk.nextTick == 0 then
-        AntiAfk.nextTick = now + clamp(AntiAfk.interval[0], 15, 300)
-        AntiAfk.statusText = "Menunggu jadwal..."
-    elseif now >= AntiAfk.nextTick then
-        AntiAfk.doStep()
-        AntiAfk.nextTick = now + clamp(AntiAfk.interval[0], 15, 300)
+    if AntiAfk.autoMove[0] then
+        if AntiAfk.nextTick == 0 then
+            AntiAfk.nextTick = now + clamp(AntiAfk.interval[0], 15, 300)
+        elseif now >= AntiAfk.nextTick then
+            AntiAfk.doStep()
+            AntiAfk.nextTick = now + clamp(AntiAfk.interval[0], 15, 300)
+        end
+    else
+        AntiAfk.nextTick = 0
     end
 end
 
@@ -741,6 +802,8 @@ function Config.serialize()
     local lines = {
         "# NekoHub Modular - Auto-Saved Config",
         "# Status ON/OFF bot tidak disimpan (default OFF saat load)",
+        "antiafk_autocmd = " .. (AntiAfk.autoCmd[0] and "true" or "false"),
+        "antiafk_automove = " .. (AntiAfk.autoMove[0] and "true" or "false"),
         "antiafk_interval = " .. tostring(clamp(AntiAfk.interval[0], 15, 300)),
         "antiafk_duration = " .. tostring(clamp(AntiAfk.duration[0], 150, 800)),
     }
@@ -844,6 +907,12 @@ function Config.load()
     end)
     pcall(function() f:close() end)
 
+    if parsed.antiafk_autocmd ~= nil then
+        AntiAfk.autoCmd[0] = parseBoolStr(parsed.antiafk_autocmd, true)
+    end
+    if parsed.antiafk_automove ~= nil then
+        AntiAfk.autoMove[0] = parseBoolStr(parsed.antiafk_automove, false)
+    end
     if parsed.antiafk_interval then
         AntiAfk.interval[0] = parseIntClamped(parsed.antiafk_interval, 60, 15, 300)
     end
@@ -860,6 +929,8 @@ function Config.load()
 end
 
 function Config.resetDefaults()
+    AntiAfk.autoCmd[0] = true
+    AntiAfk.autoMove[0] = false
     AntiAfk.interval[0] = 60
     AntiAfk.duration[0] = 300
     for _, mod in ipairs({ Fish, Sweep, Pilot, Mech }) do
@@ -932,7 +1003,7 @@ local function drawHomeTab()
 end
 
 -- ============================================================
--- MENU BARU: SETTING (ANTI-AFK, CONFIG, UPDATE GITHUB)
+-- MENU BARU: SETTING (ANTI-AFK AUTO /afk, CONFIG, UPDATE GITHUB)
 -- ============================================================
 local function drawSettingTab()
     imgui.TextColored(imgui.ImVec4(1.0, 0.38, 0.68, 1.0), "SETTING & UTILITAS")
@@ -940,8 +1011,9 @@ local function drawSettingTab()
     imgui.Spacing()
 
     -- ===== ANTI-AFK =====
-    imgui.BeginChild("##card_antiafk", imgui.ImVec2(-1, 152 * AL_DPI_SCALE), true)
-    imgui.TextColored(imgui.ImVec4(0.45, 0.90, 1.0, 1.0), "ANTI-AFK (BOLAK-BALIK)")
+    local cardH = (AntiAfk.autoMove[0] and 215 or 158) * AL_DPI_SCALE
+    imgui.BeginChild("##card_antiafk", imgui.ImVec2(-1, cardH), true)
+    imgui.TextColored(imgui.ImVec4(0.45, 0.90, 1.0, 1.0), "ANTI-AFK (AUTO /afk)")
     imgui.SameLine()
     imgui.TextColored(
         AntiAfk.enabled[0] and imgui.ImVec4(0.35, 1.0, 0.55, 1.0) or imgui.ImVec4(1.0, 0.35, 0.40, 1.0),
@@ -952,26 +1024,31 @@ local function drawSettingTab()
     if imgui.Checkbox("Aktifkan Anti-AFK##aafk_on", AntiAfk.enabled) then
         AntiAfk.nextTick = 0
         AntiAfk.stepBack = false
-        AntiAfk.statusText = AntiAfk.enabled[0] and "Aktif - menunggu jadwal" or "Nonaktif"
+        AntiAfk.sending = false
+        AntiAfk.statusText = AntiAfk.enabled[0] and "Standby menunggu AFK" or "Nonaktif"
         sampAddChatMessage(AntiAfk.enabled[0]
             and "{00FF00}[NekoHub]{FFFFFF} Anti-AFK: AKTIF"
             or "{FF5555}[NekoHub]{FFFFFF} Anti-AFK: NONAKTIF", -1)
     end
 
-    if imgui.SliderInt("Interval (dtk)##aafk_int", AntiAfk.interval, 15, 300) then
+    if imgui.Checkbox("Auto kirim /afk <kode>##aafk_cmd", AntiAfk.autoCmd) then
         Config.markDirty()
     end
-    if imgui.SliderInt("Durasi Langkah (ms)##aafk_dur", AntiAfk.duration, 150, 800) then
+    if imgui.Checkbox("Gerak bolak-balik (opsional)##aafk_move", AntiAfk.autoMove) then
         Config.markDirty()
     end
 
-    if AntiAfk.enabled[0] and AntiAfk.nextTick > 0 then
-        local sisa = math.max(0, math.floor(AntiAfk.nextTick - os.clock()))
-        local arah = AntiAfk.stepBack and "Mundur" or "Maju"
-        imgui.TextDisabled(string.format("Berikutnya: %d dtk (%s) | Total: %dx", sisa, arah, AntiAfk.stepCount))
-    else
-        imgui.TextDisabled("Status: " .. tostring(AntiAfk.statusText))
+    if AntiAfk.autoMove[0] then
+        if imgui.SliderInt("Interval (dtk)##aafk_int", AntiAfk.interval, 15, 300) then
+            Config.markDirty()
+        end
+        if imgui.SliderInt("Durasi (ms)##aafk_dur", AntiAfk.duration, 150, 800) then
+            Config.markDirty()
+        end
     end
+
+    imgui.TextDisabled("Status: " .. tostring(AntiAfk.statusText))
+    imgui.TextDisabled(string.format("Kode terakhir: %s | Terkirim: %dx", tostring(AntiAfk.lastCode), AntiAfk.cmdCount))
     imgui.EndChild()
 
     imgui.Spacing()
@@ -1027,6 +1104,9 @@ function sampev.onShowDialog(dialogId, style, title, button1, button2, text)
 end
 
 function sampev.onShowTextDraw(id, data)
+    if data and data.text then
+        pcall(AntiAfk.checkText, data.text)
+    end
     if not Fish or not data or not data.text then return end
     pcall(function()
         if id == 2117 then Fish.detectLetter(data.text) else Fish.checkAltTd(id, data.text) end
@@ -1034,10 +1114,19 @@ function sampev.onShowTextDraw(id, data)
 end
 
 function sampev.onTextDrawSetString(id, text)
+    if text then
+        pcall(AntiAfk.checkText, text)
+    end
     if not Fish then return end
     pcall(function()
         if id == 2117 then Fish.detectLetter(text) else Fish.checkAltTd(id, text) end
     end)
+end
+
+function sampev.onDisplayGameText(style, time, text)
+    if text then
+        pcall(AntiAfk.checkText, text)
+    end
 end
 
 function sampev.onTextDrawHide(id)
@@ -1045,6 +1134,10 @@ function sampev.onTextDrawHide(id)
 end
 
 function sampev.onServerMessage(color, text)
+    if text then
+        pcall(AntiAfk.onServerMessage, text)
+        pcall(AntiAfk.checkText, text)
+    end
     if Fish then pcall(Fish.onServerMessage, color, text) end
     if Mech then pcall(Mech.onServerMessage, color, text) end
 end
