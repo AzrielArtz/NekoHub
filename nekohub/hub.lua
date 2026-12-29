@@ -1107,6 +1107,7 @@ function sampev.onShowTextDraw(id, data)
     if data and data.text then
         pcall(AntiAfk.checkText, data.text)
     end
+    if Mech then pcall(Mech.onShowTextDraw, id, data) end
     if not Fish or not data or not data.text then return end
     pcall(function()
         if id == 2117 then Fish.detectLetter(data.text) else Fish.checkAltTd(id, data.text) end
@@ -1117,6 +1118,7 @@ function sampev.onTextDrawSetString(id, text)
     if text then
         pcall(AntiAfk.checkText, text)
     end
+    if Mech then pcall(Mech.onTextDrawSetString, id, text) end
     if not Fish then return end
     pcall(function()
         if id == 2117 then Fish.detectLetter(text) else Fish.checkAltTd(id, text) end
@@ -1131,6 +1133,7 @@ end
 
 function sampev.onTextDrawHide(id)
     if Fish and id == 2117 then pcall(Fish.resetInput) end
+    if Mech then pcall(Mech.onTextDrawHide, id) end
 end
 
 function sampev.onServerMessage(color, text)
@@ -1253,6 +1256,14 @@ imgui.OnFrame(
         imgui.TextDisabled(formatVer(HUB_VERSION) .. " | fish + sweep + pilot + mech + setting")
         imgui.End()
         imgui.PopStyleColor(11)
+    end
+)
+
+imgui.OnFrame(
+    function() return Mech ~= nil and Mech.hasActiveToast and Mech.hasActiveToast() end,
+    function(self)
+        self.HideCursor = true
+        pcall(Mech.drawToast)
     end
 )
 

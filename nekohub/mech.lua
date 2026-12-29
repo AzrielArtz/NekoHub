@@ -276,6 +276,7 @@ return function(ctx)
         detailOutput = imgui.new.bool(true),
         autoLogComp = imgui.new.bool(false),
         autoLogMat = imgui.new.bool(false),
+        payNotifyEnabled = imgui.new.bool(true),
         dutyCompRate = imgui.new.float(2.4),
         dutyMatRate = imgui.new.float(1.9),
         prices = {},
@@ -287,13 +288,36 @@ return function(ctx)
         lastCompEngine = 0,
         lastCompBody = 0,
         lastCompTire = 0,
+        lastCompSpray = 0,
         lastPriceEngine = 0,
         lastPriceBody = 0,
         lastPriceTire = 0,
+        lastPriceSpray = 0,
         lastPollSig = "",
         lastPollAt = 0,
         lastCalcResult = "-",
         manualExprBuf = imgui.new.char[96](),
+
+        -- Tagihan & notifikasi pembayaran lokal ([PAY])
+        lastBillTotal = 0,
+        lastBillLabel = "-",
+        lastBillAt = 0,
+        payTestBuf = imgui.new.int(0),
+        toast = {
+            active = false,
+            kind = "ok", -- "ok" (hijau) | "short" (merah) | "over" (kuning)
+            title = "",
+            detail = "",
+            sender = "",
+            expireAt = 0,
+        },
+
+        -- Stok komponen dimiliki (auto-detect dari TextDraw grid /items)
+        ownedComp = 0,
+        ownedCompKnown = false,
+        ownedCompBuf = imgui.new.int(0),
+        ownedCompUpdatedAt = "-",
+        invTds = {},
 
         -- Duty & Logs
         dutyComp = imgui.new.int(0),
@@ -338,9 +362,102 @@ return function(ctx)
     local function recalcLivePrices()
         local eb = tonumber(Mech.prices.engine_body) or 3.5
         local tr = tonumber(Mech.prices.tire) or 2.5
+        local sprayFee = tonumber(Mech.prices.spray) or 0
         Mech.lastPriceEngine = Mech.lastCompEngine * eb
         Mech.lastPriceBody = Mech.lastCompBody * eb
         Mech.lastPriceTire = Mech.lastCompTire * tr
+        -- Rumus Spray Car: (komponen * harga engine/body) + harga spray
+        Mech.lastPriceSpray = (Mech.lastCompSpray > 0) and ((Mech.lastCompSpray * eb) + sprayFee) or 0
+    end
+
+    local function fmtCompPair(needed)
+        local n = tonumber(needed) or 0
+        if Mech.ownedCompKnown then
+            return string.format("%d/%d", n, Mech.ownedComp)
+        end
+        return string.format("%d/?", n)
+    end
+
+    local function fmtStockColorTag(needed)
+        if not Mech.ownedCompKnown then return "{FFD147}" end
+        return (Mech.ownedComp >= (tonumber(needed) or 0)) and "{55FF88}" or "{FF5555}"
+    end
+
+    local function stockImColor(needed)
+        if not Mech.ownedCompKnown then return imgui.ImVec4(1.0, 0.85, 0.28, 1.0) end
+        if Mech.ownedComp >= (tonumber(needed) or 0) then
+            return imgui.ImVec4(0.35, 1.0, 0.55, 1.0)
+        end
+        return imgui.ImVec4(1.0, 0.35, 0.40, 1.0)
+    end
+
+    function Mech.hasActiveToast()
+        if not Mech.toast.active then return false end
+        if os.clock() >= Mech.toast.expireAt then
+            Mech.toast.active = false
+            return false
+        end
+        return true
+    end
+
+    local function showPaymentToast(received, bill, sender)
+        local recv = tonumber(received) or 0
+        local tagihan = tonumber(bill) or 0
+        local diff = recv - tagihan
+        local fromName = (sender and sender ~= "") and sender or "Pelanggan"
+
+        if math.abs(diff) < 0.01 then
+            Mech.toast.kind = "ok"
+            Mech.toast.title = "UANG DITERIMA (PAS)"
+            Mech.toast.detail = string.format("Diterima: $%s | Tagihan: $%s", fmtNum(recv), fmtNum(tagihan))
+            botNotify(string.format("{55FF88}[PAY PAS]{FFFFFF} %s: {55FF88}$%s{FFFFFF} (Tagihan: $%s)", fromName, fmtNum(recv), fmtNum(tagihan)))
+        elseif diff < 0 then
+            local kurang = math.abs(diff)
+            Mech.toast.kind = "short"
+            Mech.toast.title = "UANG KURANG"
+            Mech.toast.detail = string.format("Diterima: $%s | Kurang: $%s", fmtNum(recv), fmtNum(kurang))
+            botNotify(string.format("{FF5555}[PAY KURANG]{FFFFFF} %s: {FF5555}$%s{FFFFFF} (Kurang: {FF5555}$%s{FFFFFF} dari $%s)", fromName, fmtNum(recv), fmtNum(kurang), fmtNum(tagihan)))
+        else
+            Mech.toast.kind = "over"
+            Mech.toast.title = "UANG LEBIH"
+            Mech.toast.detail = string.format("Diterima: $%s | Kembali: $%s", fmtNum(recv), fmtNum(diff))
+            botNotify(string.format("{FFD147}[PAY LEBIH]{FFFFFF} %s: {FFD147}$%s{FFFFFF} (Kembali: {FFD147}$%s{FFFFFF} dari $%s)", fromName, fmtNum(recv), fmtNum(diff), fmtNum(tagihan)))
+        end
+        Mech.toast.sender = fromName
+        Mech.toast.active = true
+        Mech.toast.expireAt = os.clock() + 6.0
+    end
+
+    function Mech.drawToast()
+        if not Mech.hasActiveToast() then return end
+        local col
+        if Mech.toast.kind == "ok" then
+            col = imgui.ImVec4(0.35, 1.0, 0.55, 1.0)
+        elseif Mech.toast.kind == "short" then
+            col = imgui.ImVec4(1.0, 0.35, 0.40, 1.0)
+        else
+            col = imgui.ImVec4(1.0, 0.85, 0.28, 1.0)
+        end
+        imgui.PushStyleColor(imgui.Col.WindowBg, imgui.ImVec4(0.06, 0.04, 0.07, 0.92))
+        imgui.PushStyleColor(imgui.Col.Border, col)
+        local flags = imgui.WindowFlags.NoTitleBar
+            + imgui.WindowFlags.NoResize
+            + imgui.WindowFlags.NoMove
+            + imgui.WindowFlags.NoInputs
+            + imgui.WindowFlags.NoFocusOnAppearing
+            + imgui.WindowFlags.AlwaysAutoResize
+        local io = imgui.GetIO()
+        local cx = (io and io.DisplaySize and io.DisplaySize.x > 0) and (io.DisplaySize.x * 0.5) or 400
+        imgui.SetNextWindowPos(imgui.ImVec2(cx, 55 * AL_DPI_SCALE), imgui.Cond.Always, imgui.ImVec2(0.5, 0.0))
+        if imgui.Begin("##nekohub_mech_pay_toast", nil, flags) then
+            imgui.TextColored(col, Mech.toast.title)
+            if Mech.toast.sender ~= "" then
+                imgui.TextDisabled("Dari: " .. Mech.toast.sender)
+            end
+            imgui.Text(Mech.toast.detail)
+            imgui.End()
+        end
+        imgui.PopStyleColor(2)
     end
 
     function Mech.turnOff()
@@ -371,6 +488,8 @@ return function(ctx)
             "mech_detail_output=" .. tostring(Mech.detailOutput[0]),
             "mech_auto_log_comp=" .. tostring(Mech.autoLogComp[0]),
             "mech_auto_log_mat=" .. tostring(Mech.autoLogMat[0]),
+            "mech_pay_notify=" .. tostring(Mech.payNotifyEnabled[0]),
+            "mech_owned_comp=" .. tostring(Mech.ownedComp),
             "mech_duty_comp_rate=" .. fmtNum(Mech.dutyCompRate[0]),
             "mech_duty_mat_rate=" .. fmtNum(Mech.dutyMatRate[0]),
         }
@@ -386,6 +505,15 @@ return function(ctx)
         if parsed.mech_detail_output ~= nil then Mech.detailOutput[0] = parseBoolStr(parsed.mech_detail_output, true) end
         if parsed.mech_auto_log_comp ~= nil then Mech.autoLogComp[0] = parseBoolStr(parsed.mech_auto_log_comp, false) end
         if parsed.mech_auto_log_mat ~= nil then Mech.autoLogMat[0] = parseBoolStr(parsed.mech_auto_log_mat, false) end
+        if parsed.mech_pay_notify ~= nil then Mech.payNotifyEnabled[0] = parseBoolStr(parsed.mech_pay_notify, true) end
+        if parsed.mech_owned_comp ~= nil then
+            local n = math.floor(tonumber(parsed.mech_owned_comp) or 0)
+            if n > 0 then
+                Mech.ownedComp = n
+                Mech.ownedCompBuf[0] = n
+                Mech.ownedCompKnown = true
+            end
+        end
         if parsed.mech_duty_comp_rate ~= nil then
             local n = tonumber(parsed.mech_duty_comp_rate)
             if n and n >= 0 then Mech.dutyCompRate[0] = n end
@@ -410,6 +538,10 @@ return function(ctx)
         Mech.detailOutput[0] = true
         Mech.autoLogComp[0] = false
         Mech.autoLogMat[0] = false
+        Mech.payNotifyEnabled[0] = true
+        Mech.ownedComp = 0
+        Mech.ownedCompBuf[0] = 0
+        Mech.ownedCompKnown = false
         Mech.dutyCompRate[0] = 2.4
         Mech.dutyMatRate[0] = 1.9
         for _, item in ipairs(PRICE_SCHEMA) do
@@ -731,12 +863,13 @@ return function(ctx)
     -- KALKULATOR REPAIR & EKSPRESI
     -- ============================================================
     local function resolveRepairAlias(cmd)
-        if not cmd:match("^f[ebt]+$") then return nil end
+        if not cmd:match("^f[ebts]+$") then return nil end
         local hasE = cmd:find("e", 1, true) ~= nil
         local hasB = cmd:find("b", 1, true) ~= nil
         local hasT = cmd:find("t", 1, true) ~= nil
-        local canonical = "f" .. (hasE and "e" or "") .. (hasB and "b" or "") .. (hasT and "t" or "")
-        return canonical, hasE, hasB, hasT
+        local hasS = cmd:find("s", 1, true) ~= nil
+        local canonical = "f" .. (hasE and "e" or "") .. (hasB and "b" or "") .. (hasT and "t" or "") .. (hasS and "s" or "")
+        return canonical, hasE, hasB, hasT, hasS
     end
 
     local function evalAtom(token)
@@ -748,7 +881,7 @@ return function(ctx)
             return { total = num, entries = {}, safe = {}, hasRepair = false }
         end
 
-        local canonical, hasE, hasB, hasT = resolveRepairAlias(t)
+        local canonical, hasE, hasB, hasT, hasS = resolveRepairAlias(t)
         if canonical then
             if not Mech.serviceDetected then
                 return nil, "Belum baca dialog Mech Service"
@@ -767,6 +900,7 @@ return function(ctx)
             addPart(hasE, "engine", Mech.lastPriceEngine)
             addPart(hasB, "body", Mech.lastPriceBody)
             addPart(hasT, "tire", Mech.lastPriceTire)
+            addPart(hasS, "spray", Mech.lastPriceSpray)
             return { total = total, entries = entries, safe = safe, hasRepair = (#entries > 0) }
         end
 
@@ -859,17 +993,22 @@ return function(ctx)
             msg = table.concat(names, ", ") .. (hadOperator and " totalnya " or " ") .. totalTxt .. (safeTxt ~= "" and (", " .. safeTxt) or "")
         end
 
-        return msg, nil
+        return msg, nil, displayTotal
     end
 
     local function handleMechCommand(cmdText, forceLocal)
-        local msg, err = evaluateExpression(cmdText)
+        local msg, err, totalVal = evaluateExpression(cmdText)
         if not msg then
             Mech.lastCalcResult = "ERR: " .. tostring(err)
             botNotify("{FF5555}[NekoHub Mech]{FFFFFF} " .. tostring(err))
             return false
         end
         Mech.lastCalcResult = msg
+        if totalVal and totalVal > 0 then
+            Mech.lastBillTotal = totalVal
+            Mech.lastBillLabel = msg
+            Mech.lastBillAt = os.time()
+        end
         if (not forceLocal) and Mech.sendToChat[0] and sampSendChat then
             pcall(sampSendChat, msg)
         else
@@ -888,7 +1027,7 @@ return function(ctx)
             return false
         end
 
-        local eComp, bComp, tComp = 0, 0, 0
+        local eComp, bComp, tComp, sComp = 0, 0, 0, 0
         local found = false
         for line in cleanText:gmatch("[^\r\n]+") do
             if line:find("Engine Fix", 1, true) then
@@ -900,6 +1039,9 @@ return function(ctx)
             elseif line:find("Tire Fix", 1, true) then
                 tComp = tonumber(line:match("(%d+)%s*Component")) or 0
                 found = true
+            elseif line:find("Spray Car", 1, true) then
+                sComp = tonumber(line:match("(%d+)%s*Component")) or 0
+                found = true
             end
         end
 
@@ -907,14 +1049,16 @@ return function(ctx)
         Mech.lastCompEngine = eComp
         Mech.lastCompBody = bComp
         Mech.lastCompTire = tComp
+        Mech.lastCompSpray = sComp
         Mech.serviceDetected = true
         recalcLivePrices()
 
         local info = string.format(
-            "{4DA6FF}[NekoHub Mech]{FFFFFF} Price check >> Engine: {55FF88}$%s{FFFFFF} (%d) | Body: {55FF88}$%s{FFFFFF} (%d) | Tire: {55FF88}$%s{FFFFFF} (%d)",
-            fmtNum(Mech.lastPriceEngine), eComp,
-            fmtNum(Mech.lastPriceBody), bComp,
-            fmtNum(Mech.lastPriceTire), tComp
+            "{4DA6FF}[NekoHub Mech]{FFFFFF} Price check >> Engine: {55FF88}$%s%s(%s){FFFFFF} | Body: {55FF88}$%s%s(%s){FFFFFF} | Tire: {55FF88}$%s%s(%s){FFFFFF} | Spray: {55FF88}$%s%s(%s){FFFFFF}",
+            fmtNum(Mech.lastPriceEngine), fmtStockColorTag(eComp), fmtCompPair(eComp),
+            fmtNum(Mech.lastPriceBody), fmtStockColorTag(bComp), fmtCompPair(bComp),
+            fmtNum(Mech.lastPriceTire), fmtStockColorTag(tComp), fmtCompPair(tComp),
+            fmtNum(Mech.lastPriceSpray), fmtStockColorTag(sComp), fmtCompPair(sComp)
         )
         botNotify(info)
         return true
@@ -960,11 +1104,99 @@ return function(ctx)
     end
 
     -- ============================================================
+    -- AUTO-DETECT STOK COMPONENT DARI TEXTDRAW GRID /items
+    -- ============================================================
+    local function scanInventoryComponent()
+        local labelTd = nil
+        for _, td in pairs(Mech.invTds) do
+            if td.text and trim(td.text):lower() == "component" then
+                labelTd = td
+                break
+            end
+        end
+        if not labelTd then return false end
+
+        -- Cari TextDraw angka terdekat di atas-kanan / atas label "Component"
+        local bestQty, bestScore = nil, 999999
+        for _, td in pairs(Mech.invTds) do
+            local t = trim(td.text or "")
+            if t:match("^%d+$") and td.x and td.y and labelTd.x and labelTd.y then
+                local dx = td.x - labelTd.x
+                local dy = labelTd.y - td.y
+                -- Dalam slot grid /items, angka qty ada di atas (dy > 0) dan dekat secara horizontal
+                if dy >= 4 and dy <= 95 and math.abs(dx) <= 65 then
+                    local score = math.sqrt((dx * dx) + (dy * dy))
+                    if score < bestScore then
+                        bestScore = score
+                        bestQty = tonumber(t)
+                    end
+                end
+            end
+        end
+
+        if bestQty ~= nil then
+            if (not Mech.ownedCompKnown) or Mech.ownedComp ~= bestQty then
+                Mech.ownedComp = bestQty
+                Mech.ownedCompBuf[0] = bestQty
+                Mech.ownedCompKnown = true
+                Mech.ownedCompUpdatedAt = os.date("%H:%M:%S")
+                if Config and Config.markDirty then Config.markDirty() end
+            end
+            return true
+        end
+        return false
+    end
+
+    function Mech.onShowTextDraw(id, data)
+        if not Mech.enabled or not data or not data.text then return end
+        local clean = stripColors(tostring(data.text))
+        local px = (data.position and tonumber(data.position.x)) or 0
+        local py = (data.position and tonumber(data.position.y)) or 0
+        Mech.invTds[id] = { text = clean, x = px, y = py }
+        local low = trim(clean):lower()
+        if low == "component" or low:match("^%d+$") then
+            scanInventoryComponent()
+        end
+    end
+
+    function Mech.onTextDrawSetString(id, text)
+        if not Mech.enabled or text == nil then return end
+        local clean = stripColors(tostring(text))
+        local entry = Mech.invTds[id]
+        if entry then
+            entry.text = clean
+        else
+            Mech.invTds[id] = { text = clean, x = 0, y = 0 }
+        end
+        local low = trim(clean):lower()
+        if low == "component" or low:match("^%d+$") then
+            scanInventoryComponent()
+        end
+    end
+
+    function Mech.onTextDrawHide(id)
+        if Mech.invTds[id] then
+            Mech.invTds[id] = nil
+        end
+    end
+
+    -- ============================================================
     -- EVENT HOOKS: SERVER MESSAGE, COMMAND, CHAT
     -- ============================================================
     function Mech.onServerMessage(color, text)
         if not Mech.enabled then return end
         local clean = stripColors(text or "")
+
+        -- Deteksi pembayaran pelanggan: "[PAY] Pierce Chambers has sent you $357.00"
+        local paySender, payAmtStr = clean:match("^%s*%[PAY%]%s+(.+)%s+has sent you%s+%$([%d,]+%.?%d*)")
+        if paySender and payAmtStr and Mech.payNotifyEnabled[0] then
+            local amt = tonumber((payAmtStr:gsub(",", ""))) or 0
+            if amt > 0 and Mech.lastBillTotal > 0 then
+                showPaymentToast(amt, Mech.lastBillTotal, trim(paySender))
+            elseif amt > 0 then
+                botNotify(string.format("{55FF88}[PAY]{FFFFFF} %s mengirim {55FF88}$%s{FFFFFF} (belum ada tagihan aktif)", trim(paySender), fmtNum(amt)))
+            end
+        end
 
         local checkedVeh = clean:match("%[Mechanic%]%s*You're now starts checking%s+(.+)$")
             or clean:match("%[Mechanic%]%s*Your%s+(.-)%s+is on process checked")
@@ -977,14 +1209,23 @@ return function(ctx)
 
         if not clean:match("^%s*%[Workshop%]") then return end
 
-        if Mech.autoLogComp[0] and clean:find("You've used", 1, true) and clean:find("component", 1, true) and clean:find("from Workshop", 1, true) then
+        if clean:find("You've used", 1, true) and clean:find("component", 1, true) and clean:find("from Workshop", 1, true) then
             local val = tonumber(clean:match("(%d+)%s*component"))
             if val and val > 0 then
-                Mech.totalLoggedComp = Mech.totalLoggedComp + val
-                table.insert(Mech.historyLog, string.format("[%s] Used: %d components", os.date("%H:%M:%S"), val))
-                Mech.logsDirty = true
-                saveLogs()
-                botNotify("{4DA6FF}[NekoHub Mech]{FFFFFF} Auto-log: +" .. val .. " components")
+                -- Otomatis kurangi stok dimiliki jika sudah diketahui dari /items
+                if Mech.ownedCompKnown then
+                    Mech.ownedComp = math.max(0, Mech.ownedComp - val)
+                    Mech.ownedCompBuf[0] = Mech.ownedComp
+                    Mech.ownedCompUpdatedAt = os.date("%H:%M:%S")
+                    if Config and Config.markDirty then Config.markDirty() end
+                end
+                if Mech.autoLogComp[0] then
+                    Mech.totalLoggedComp = Mech.totalLoggedComp + val
+                    table.insert(Mech.historyLog, string.format("[%s] Used: %d components", os.date("%H:%M:%S"), val))
+                    Mech.logsDirty = true
+                    saveLogs()
+                    botNotify("{4DA6FF}[NekoHub Mech]{FFFFFF} Auto-log: +" .. val .. " components")
+                end
             end
         end
 
@@ -1067,16 +1308,49 @@ return function(ctx)
     -- ============================================================
     local function drawRepairTab()
         imgui.TextColored(imgui.ImVec4(1.0, 0.38, 0.68, 1.0), "KALKULATOR & PRICE CHECK")
-        imgui.Checkbox("Kirim hasil /fe /fb /ft langsung ke chat##m_sc", Mech.sendToChat)
+        imgui.Checkbox("Kirim hasil /fe /fb /ft /fs ke chat##m_sc", Mech.sendToChat)
         if itemEditFinished() then Config.markDirty() end
         imgui.Checkbox("Tampilkan detail teks (OFF = hanya $total)##m_do", Mech.detailOutput)
         if itemEditFinished() then Config.markDirty() end
+        imgui.Checkbox("Notifikasi lokal pembayaran [PAY]##m_pn", Mech.payNotifyEnabled)
+        if itemEditFinished() then Config.markDirty() end
+
+        imgui.Separator()
+        -- Stok komponen dimiliki (auto-detect dari /items TextDraw grid)
+        local stockLabel = Mech.ownedCompKnown
+            and string.format("Stok Comp: %d (update: %s)", Mech.ownedComp, Mech.ownedCompUpdatedAt)
+            or "Stok Comp: belum terbaca (buka /items)"
+        imgui.TextColored(
+            Mech.ownedCompKnown and imgui.ImVec4(0.45, 0.90, 1.0, 1.0) or imgui.ImVec4(1.0, 0.85, 0.28, 1.0),
+            stockLabel
+        )
+        imgui.SetNextItemWidth(115 * AL_DPI_SCALE)
+        if imgui.InputInt("##m_owned_in", Mech.ownedCompBuf) then
+            local v = math.max(0, Mech.ownedCompBuf[0])
+            Mech.ownedCompBuf[0] = v
+            Mech.ownedComp = v
+            Mech.ownedCompKnown = true
+            Mech.ownedCompUpdatedAt = "manual"
+            if Config and Config.markDirty then Config.markDirty() end
+        end
+        imgui.SameLine()
+        if imgui.Button("CEK /items##m_chk_items", imgui.ImVec2(-1, 0)) then
+            if sampSendChat then pcall(sampSendChat, "/items") end
+        end
 
         imgui.Separator()
         if Mech.serviceDetected then
-            imgui.TextColored(imgui.ImVec4(0.35, 1.0, 0.55, 1.0), string.format("Engine: $%s (%d comp)", fmtNum(Mech.lastPriceEngine), Mech.lastCompEngine))
-            imgui.TextColored(imgui.ImVec4(0.35, 1.0, 0.55, 1.0), string.format("Body  : $%s (%d comp)", fmtNum(Mech.lastPriceBody), Mech.lastCompBody))
-            imgui.TextColored(imgui.ImVec4(0.35, 1.0, 0.55, 1.0), string.format("Tire  : $%s (%d comp)", fmtNum(Mech.lastPriceTire), Mech.lastCompTire))
+            local function drawPartRow(label, price, compNeed)
+                local col = stockImColor(compNeed)
+                local warn = (Mech.ownedCompKnown and Mech.ownedComp < compNeed) and string.format("  [KURANG %d]", compNeed - Mech.ownedComp) or ""
+                imgui.TextColored(col, string.format("%s: $%s (%s)%s", label, fmtNum(price), fmtCompPair(compNeed), warn))
+            end
+            drawPartRow("Engine", Mech.lastPriceEngine, Mech.lastCompEngine)
+            drawPartRow("Body  ", Mech.lastPriceBody, Mech.lastCompBody)
+            drawPartRow("Tire  ", Mech.lastPriceTire, Mech.lastCompTire)
+            drawPartRow("Spray ", Mech.lastPriceSpray, Mech.lastCompSpray)
+            local totalNeed = Mech.lastCompEngine + Mech.lastCompBody + Mech.lastCompTire + Mech.lastCompSpray
+            drawPartRow("TOTAL ", Mech.lastPriceEngine + Mech.lastPriceBody + Mech.lastPriceTire + Mech.lastPriceSpray, totalNeed)
         else
             imgui.TextDisabled("Belum ada dialog Mech Service terbaca.")
         end
@@ -1090,9 +1364,11 @@ return function(ctx)
         imgui.SameLine()
         if imgui.Button("/ft##m_ft", imgui.ImVec2(bw, 26 * AL_DPI_SCALE)) then handleMechCommand("/ft", false) end
         imgui.SameLine()
-        if imgui.Button("/feb##m_feb", imgui.ImVec2(bw, 26 * AL_DPI_SCALE)) then handleMechCommand("/feb", false) end
+        if imgui.Button("/fs##m_fs", imgui.ImVec2(bw, 26 * AL_DPI_SCALE)) then handleMechCommand("/fs", false) end
 
-        local bw2 = (imgui.GetContentRegionAvail().x - sp * 2) / 3
+        local bw2 = (imgui.GetContentRegionAvail().x - sp * 3) / 4
+        if imgui.Button("/feb##m_feb", imgui.ImVec2(bw2, 26 * AL_DPI_SCALE)) then handleMechCommand("/feb", false) end
+        imgui.SameLine()
         if imgui.Button("/fet##m_fet", imgui.ImVec2(bw2, 26 * AL_DPI_SCALE)) then handleMechCommand("/fet", false) end
         imgui.SameLine()
         if imgui.Button("/fbt##m_fbt", imgui.ImVec2(bw2, 26 * AL_DPI_SCALE)) then handleMechCommand("/fbt", false) end
@@ -1100,7 +1376,7 @@ return function(ctx)
         if imgui.Button("/febt##m_febt", imgui.ImVec2(bw2, 26 * AL_DPI_SCALE)) then handleMechCommand("/febt", false) end
 
         imgui.Spacing()
-        imgui.TextDisabled("Tes ekspresi (contoh: /feb+spoiler, /wheels*2):")
+        imgui.TextDisabled("Tes ekspresi (contoh: /feb+spoiler, /fs+wheels):")
         imgui.SetNextItemWidth(imgui.GetContentRegionAvail().x - 70 * AL_DPI_SCALE)
         imgui.InputText("##m_expr", Mech.manualExprBuf, 96)
         imgui.SameLine()
@@ -1109,6 +1385,19 @@ return function(ctx)
             handleMechCommand(expr, true)
         end
         imgui.TextDisabled("Hasil: " .. shortText(Mech.lastCalcResult, 46))
+
+        imgui.Separator()
+        imgui.TextDisabled("Tagihan Aktif: $" .. fmtNum(Mech.lastBillTotal) .. " | Tes cek pembayaran:")
+        imgui.SetNextItemWidth(imgui.GetContentRegionAvail().x - 90 * AL_DPI_SCALE)
+        imgui.InputInt("##m_paytest", Mech.payTestBuf)
+        imgui.SameLine()
+        if imgui.Button("CEK BAYAR##m_paybtn", imgui.ImVec2(82 * AL_DPI_SCALE, 0)) then
+            if Mech.lastBillTotal > 0 then
+                showPaymentToast(math.max(0, Mech.payTestBuf[0]), Mech.lastBillTotal, "Tes Manual")
+            else
+                botNotify("{FFAA00}[NekoHub Mech]{FFFFFF} Belum ada tagihan aktif. Hitung /fe, /fb, /ft, atau /fs dulu.")
+            end
+        end
     end
 
     local function drawPricesTab()
