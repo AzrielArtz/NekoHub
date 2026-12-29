@@ -376,6 +376,214 @@ return function(ctx)
     function Mech.toggle()
         Mech.enabled = not Mech.enabled
         if Mech.enabled then
+            Mech.statusTexdy level", "bl" },
+            title = "Pilih Body Upgrade",
+            options = { { "Upgrade 1", "1/3" }, { "Upgrade 2", "2/3" }, { "Upgrade 3", "3/3" } },
+        },
+        {
+            key = "ftl",
+            labels = { "fuel tank level", "ftl" },
+            title = "Pilih Fuel Tank Upgrade",
+            options = { { "Upgrade 1", "1/2" }, { "Upgrade 2", "2/2" } },
+        },
+        {
+            key = "nl",
+            labels = { "nitro level", "nl" },
+            title = "Pilih Nitro Level",
+            options = { { "Nitro 2x", "Nitro x2" }, { "Nitro 5x", "Nitro x5" }, { "Nitro 10x", "Nitro x10" } },
+        },
+        {
+            key = "remove",
+            labels = { "remove" },
+            title = "Pilih Item Remove",
+            options = { { "Modification", "__REMOVE_MOD__" }, { "Neon", "Neon" }, { "Paintjob", "Paintjob" } },
+        },
+    }
+
+    -- ============================================================
+    -- HARGA DEFAULT
+    -- ============================================================
+    local PRICE_SCHEMA = {
+        { key = "engine_body",  cat = "Repair",    label = "Engine/Body (/comp)", default = 3.5 },
+        { key = "tire",         cat = "Repair",    label = "Tire (/comp)",        default = 2.5 },
+        { key = "fastfix",      cat = "Repair",    label = "Fast Fix",            default = 600 },
+        { key = "paintjob",     cat = "Modif",     label = "Paintjob",            default = 300 },
+        { key = "wheels",       cat = "Modif",     label = "Wheels",              default = 300 },
+        { key = "spray",        cat = "Modif",     label = "Spray (default 10)",  default = 10 },
+        { key = "stereo",       cat = "Modif",     label = "Stereo",              default = 420 },
+        { key = "nitro1",       cat = "Install",   label = "Nitro x2",            default = 650 },
+        { key = "nitro2",       cat = "Install",   label = "Nitro x5",            default = 850 },
+        { key = "nitro3",       cat = "Install",   label = "Nitro x10",           default = 1000 },
+        { key = "hydraulics",   cat = "Install",   label = "Hydraulics",          default = 500 },
+        { key = "neon",         cat = "Install",   label = "Neon",                default = 450 },
+        { key = "spoiler",      cat = "BodyParts", label = "Spoiler",             default = 380 },
+        { key = "hood",         cat = "BodyParts", label = "Hood",                default = 380 },
+        { key = "roof",         cat = "BodyParts", label = "Roof",                default = 350 },
+        { key = "exhaust",      cat = "BodyParts", label = "Exhaust",             default = 400 },
+        { key = "vents",        cat = "BodyParts", label = "Vents",               default = 380 },
+        { key = "lights",       cat = "BodyParts", label = "Lights",              default = 380 },
+        { key = "front_bumper", cat = "BodyParts", label = "Front Bumper",        default = 400 },
+        { key = "rear_bumper",  cat = "BodyParts", label = "Rear Bumper",         default = 400 },
+        { key = "side_skirts",  cat = "BodyParts", label = "Side Skirts",         default = 350 },
+        { key = "bullbars",     cat = "BodyParts", label = "Bullbars",            default = 350 },
+        { key = "up_engine",    cat = "Upgrade",   label = "Up Engine",           default = 1000 },
+        { key = "up_body",      cat = "Upgrade",   label = "Up Body",             default = 850 },
+        { key = "up_tank",      cat = "Upgrade",   label = "Up Fuel Tank",        default = 850 },
+        { key = "full_up",      cat = "Packages",  label = "Full Up",             default = 6700 },
+        { key = "full_all",     cat = "Packages",  label = "Full All",            default = 7700 },
+        { key = "rem_neon",     cat = "Remove",    label = "Remove Neon",         default = 50 },
+        { key = "rem_modif",    cat = "Remove",    label = "Remove Modif",        default = 50 },
+        { key = "rem_pj",       cat = "Remove",    label = "Remove Paintjob",     default = 300 },
+    }
+
+    local SERVICE_DEFS = {
+        { cmd = "fastfix",     name = "fast fix",          key = "fastfix" },
+        { cmd = "paintjob",    name = "paintjob",          key = "paintjob" },
+        { cmd = "wheels",      name = "wheels",            key = "wheels" },
+        { cmd = "mspray",      name = "spray",             key = "spray" },
+        { cmd = "stereo",      name = "stereo",            key = "stereo" },
+        { cmd = "nitro2",      name = "nitro x2",          key = "nitro1" },
+        { cmd = "nitro5",      name = "nitro x5",          key = "nitro2" },
+        { cmd = "nitro10",     name = "nitro x10",         key = "nitro3" },
+        { cmd = "hydraulic",   name = "hydraulics",        key = "hydraulics" },
+        { cmd = "neon",        name = "neon",              key = "neon" },
+        { cmd = "spoiler",     name = "spoiler",           key = "spoiler" },
+        { cmd = "mhood",       name = "hood",              key = "hood" },
+        { cmd = "roof",        name = "roof",              key = "roof" },
+        { cmd = "exhaust",     name = "exhaust",           key = "exhaust" },
+        { cmd = "vents",       name = "vents",             key = "vents" },
+        { cmd = "lights",      name = "lights",            key = "lights" },
+        { cmd = "fbumper",     name = "front bumper",      key = "front_bumper" },
+        { cmd = "rbumper",     name = "rear bumper",       key = "rear_bumper" },
+        { cmd = "sideskirt",   name = "side skirts",       key = "side_skirts" },
+        { cmd = "bullbars",    name = "bullbars",          key = "bullbars" },
+        { cmd = "upengine",    name = "engine upgrade",    key = "up_engine" },
+        { cmd = "upbody",      name = "body upgrade",      key = "up_body" },
+        { cmd = "uptank",      name = "fuel tank upgrade", key = "up_tank" },
+        { cmd = "fullup",      name = "full up",           key = "full_up" },
+        { cmd = "fullall",     name = "full all",          key = "full_all" },
+        { cmd = "remneon",     name = "remove neon",       key = "rem_neon" },
+        { cmd = "remmodif",    name = "remove modif",      key = "rem_modif" },
+        { cmd = "rempaintjob", name = "remove paintjob",   key = "rem_pj" },
+    }
+
+    local SERVICE_MAP = {}
+    for _, s in ipairs(SERVICE_DEFS) do SERVICE_MAP[s.cmd] = s end
+
+    -- ============================================================
+    -- STATE MODUL
+    -- ============================================================
+    local Mech = {
+        enabled = false,
+        activeTab = 1,
+        statusText = "OFF (Manual)",
+
+        -- Setting config
+        sendToChat = imgui.new.bool(false),
+        detailOutput = imgui.new.bool(true),
+        autoLogComp = imgui.new.bool(false),
+        autoLogMat = imgui.new.bool(false),
+        payNotifEnabled = imgui.new.bool(true),
+        dutyCompRate = imgui.new.float(2.4),
+        dutyMatRate = imgui.new.float(1.9),
+        currentComp = imgui.new.int(0),
+        currentSpray = imgui.new.int(0),
+        colorComp = imgui.new.int(40),
+        prices = {},
+        priceBuf = {},
+
+        -- Live data repair & pembayaran
+        serviceDetected = false,
+        lastVehicleName = nil,
+        lastCompEngine = 0,
+        lastCompBody = 0,
+        lastCompTire = 0,
+        lastCompSpray = 0,
+        lastPriceEngine = 0,
+        lastPriceBody = 0,
+        lastPriceTire = 0,
+        lastPriceSpray = 0,
+        lastExpectedTotal = 0,
+        lastPayStatus = "-",
+        lastPollSig = "",
+        lastPollAt = 0,
+        lastInvScanAt = 0,
+        invOpenPrev = false,
+        lastCalcResult = "-",
+        manualExprBuf = imgui.new.char[96](),
+
+        -- Duty & Logs
+        dutyComp = imgui.new.int(0),
+        dutyMat = imgui.new.int(0),
+        dutyDeposit = imgui.new.int(0),
+        totalLoggedComp = 0,
+        totalLoggedMat = 0,
+        historyLog = {},
+        logsDirty = false,
+        lastExportStatus = "-",
+
+        -- Preview aset
+        wheelSearch = imgui.new.char[64](),
+        pjSearch = imgui.new.char[64](),
+        pjCarIdx = 1,
+        pjIdIdx = 0,
+        texturesLoaded = false,
+
+        -- AutoRP
+        autoRpList = {},
+        selectedRpIdx = 0,
+        rpNameBuf = imgui.new.char[64](),
+        rpCmdBuf = imgui.new.char[48](),
+        rpDelayBuf = imgui.new.int(1500),
+        rpSeqBuf = imgui.new.char[1024](),
+        rpStatus = "-",
+        pendingRp = nil,
+        pickerMode = nil,
+    }
+
+    for _, item in ipairs(PRICE_SCHEMA) do
+        Mech.prices[item.key] = item.default
+        Mech.priceBuf[item.key] = imgui.new.float(item.default)
+    end
+
+    local function syncPriceBufs()
+        for _, item in ipairs(PRICE_SCHEMA) do
+            Mech.priceBuf[item.key][0] = Mech.prices[item.key]
+        end
+    end
+
+    local function getColorChangeTotal()
+        local c = math.max(0, tonumber(Mech.colorComp[0]) or 0)
+        local compRate = tonumber(Mech.prices.engine_body) or 3.5
+        local sprayPrice = tonumber(Mech.prices.spray) or 10
+        return math.ceil((c * compRate) + sprayPrice - 0.0000001)
+    end
+
+    local function recalcLivePrices()
+        local eb = tonumber(Mech.prices.engine_body) or 3.5
+        local tr = tonumber(Mech.prices.tire) or 2.5
+        Mech.lastPriceEngine = Mech.lastCompEngine * eb
+        Mech.lastPriceBody = Mech.lastCompBody * eb
+        Mech.lastPriceTire = Mech.lastCompTire * tr
+        Mech.lastPriceSpray = (Mech.lastCompSpray > 0) and getColorChangeTotal() or 0
+    end
+
+    local function fmtCompPair(needed)
+        local n = tonumber(needed) or 0
+        local cur = math.max(0, tonumber(Mech.currentComp[0]) or 0)
+        return string.format("%d/%d", n, cur)
+    end
+
+    function Mech.turnOff()
+        Mech.enabled = false
+        Mech.pendingRp = nil
+        Mech.pickerMode = nil
+        Mech.statusText = "OFF (Manual)"
+    end
+
+    function Mech.toggle()
+        Mech.enabled = not Mech.enabled
+        if Mech.enabled then
             Mech.statusTex    {
             key = "bl",
             labels = { "body level", "bl" },
