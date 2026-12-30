@@ -2,7 +2,7 @@
 
 -- Core Hub: shared helpers, Config, Hotkey PC, Multi-Custom Logo (PNG/JPG/JPEG),
 
--- UI frame (Monochrome Minimalist + Sidebar + Responsive Android Fit + Native Draggable Floating Logo),
+-- UI frame (Monochrome Minimalist + Dynamic Sidebar + Auto-Fit Cards + Responsive Android Fit + Fixed Draggable Floating Logo),
 
 -- samp.events, module loader, auto-updater, anti-afk (auto /afk), main loop.
 
@@ -476,6 +476,114 @@ end
 
 -- ============================================================
 
+-- AUTO-FIT CARD (TINGGI SELALU PAS DENGAN ISI, TANPA RUANG KOSONG)
+
+-- ============================================================
+
+local _cardStack = {}
+
+
+
+local function beginAutoCard(id)
+
+    local dl = imgui.GetWindowDrawList()
+
+    local pos = imgui.GetCursorScreenPos()
+
+    local w = imgui.GetContentRegionAvail().x
+
+    local pad = 8 * AL_DPI_SCALE
+
+
+
+    local useSplit = (dl and dl.ChannelsSplit and dl.ChannelsSetCurrent and dl.ChannelsMerge)
+
+    if useSplit then
+
+        pcall(function()
+
+            dl:ChannelsSplit(2)
+
+            dl:ChannelsSetCurrent(1)
+
+        end)
+
+    end
+
+
+
+    imgui.BeginGroup()
+
+    imgui.SetCursorPosX(imgui.GetCursorPosX() + pad)
+
+    imgui.SetCursorPosY(imgui.GetCursorPosY() + pad)
+
+    imgui.PushItemWidth(math.max(60 * AL_DPI_SCALE, w - pad * 2))
+
+
+
+    table.insert(_cardStack, { dl = dl, pos = pos, w = w, pad = pad, useSplit = useSplit })
+
+end
+
+
+
+local function endAutoCard()
+
+    local c = table.remove(_cardStack)
+
+    if not c then return end
+
+
+
+    imgui.PopItemWidth()
+
+    imgui.Dummy(imgui.ImVec2(1, c.pad))
+
+    imgui.EndGroup()
+
+
+
+    local endY = imgui.GetCursorScreenPos().y - imgui.GetStyle().ItemSpacing.y
+
+    local p2 = imgui.ImVec2(c.pos.x + c.w, endY)
+
+    local r = 8 * AL_DPI_SCALE
+
+
+
+    if c.useSplit then
+
+        pcall(function()
+
+            c.dl:ChannelsSetCurrent(0)
+
+            c.dl:AddRectFilled(c.pos, p2, colorU32(COL.bgCard, 0xFF1B1B1D), r)
+
+            c.dl:AddRect(c.pos, p2, colorU32(COL.border, 0xFF38383D), r)
+
+            c.dl:ChannelsMerge()
+
+        end)
+
+    elseif c.dl and c.dl.AddRect then
+
+        pcall(function()
+
+            c.dl:AddRect(c.pos, p2, colorU32(COL.border, 0xFF38383D), r)
+
+        end)
+
+    end
+
+    imgui.Spacing()
+
+end
+
+
+
+-- ============================================================
+
 -- ANTI-AFK (AUTO CMD /afk <kode> + OPSIONAL BOLAK-BALIK)
 
 -- ============================================================
@@ -902,19 +1010,23 @@ local hubWantTextInput = false
 
 
 
--- Tracking native window drag untuk floating logo
+-- Tracking touch/drag akurat untuk Android & PC pada floating logo
 
 local floatState = {
 
-    initDone = false,
+    initDone  = false,
 
-    savedX = nil,
+    savedX    = nil,
 
-    savedY = nil,
+    savedY    = nil,
 
-    pressX = 0,
+    touchDown = false,
 
-    pressY = 0,
+    startX    = 0,
+
+    startY    = 0,
+
+    maxMove   = 0,
 
 }
 
@@ -3330,7 +3442,7 @@ end
 
 -- ============================================================
 
--- MENU SETTING
+-- MENU SETTING (MENGGUNAKAN AUTO-FIT CARD - ZERO RUANG KOSONG)
 
 -- ============================================================
 
@@ -3344,11 +3456,9 @@ local function drawSettingTab()
 
 
 
-    local hkCardH = CAN_USE_HOTKEY and (222 * AL_DPI_SCALE) or (86 * AL_DPI_SCALE)
+    -- CARD: SHORTCUT PC
 
-    imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
-
-    imgui.BeginChild("##card_hotkey", imgui.ImVec2(-1, hkCardH), true)
+    beginAutoCard("hotkey")
 
     imgui.TextColored(COL.text, "SHORTCUT PC (OPEN / HIDE)")
 
@@ -3374,7 +3484,7 @@ local function drawSettingTab()
 
         if Hotkey.recording then
 
-            if drawSelectButton("BATAL (ESC)##hk_cancel", true, bw, 34) then
+            if drawSelectButton("BATAL (ESC)##hk_cancel", true, bw, 32) then
 
                 Hotkey.cancelRecord()
 
@@ -3382,7 +3492,7 @@ local function drawSettingTab()
 
         else
 
-            if imgui.Button("REKAM TOMBOL##hk_rec", imgui.ImVec2(bw, 34 * AL_DPI_SCALE)) then
+            if imgui.Button("REKAM TOMBOL##hk_rec", imgui.ImVec2(bw, 32 * AL_DPI_SCALE)) then
 
                 Hotkey.startRecord()
 
@@ -3392,7 +3502,7 @@ local function drawSettingTab()
 
         imgui.SameLine(0, 8 * AL_DPI_SCALE)
 
-        if imgui.Button("NONAKTIFKAN##hk_off", imgui.ImVec2(bw, 34 * AL_DPI_SCALE)) then
+        if imgui.Button("NONAKTIFKAN##hk_off", imgui.ImVec2(bw, 32 * AL_DPI_SCALE)) then
 
             Hotkey.clear()
 
@@ -3406,7 +3516,7 @@ local function drawSettingTab()
 
         local mw = (imgui.GetContentRegionAvail().x - 8 * AL_DPI_SCALE) / 2
 
-        if drawSelectButton("TUTUP PENUH##hk_mode_c", Hotkey.mode == "close", mw, 32) then
+        if drawSelectButton("TUTUP PENUH##hk_mode_c", Hotkey.mode == "close", mw, 30) then
 
             Hotkey.mode = "close"
 
@@ -3416,7 +3526,7 @@ local function drawSettingTab()
 
         imgui.SameLine(0, 8 * AL_DPI_SCALE)
 
-        if drawSelectButton("MINIMIZE LOGO##hk_mode_m", Hotkey.mode == "minimize", mw, 32) then
+        if drawSelectButton("MINIMIZE LOGO##hk_mode_m", Hotkey.mode == "minimize", mw, 30) then
 
             Hotkey.mode = "minimize"
 
@@ -3436,31 +3546,13 @@ local function drawSettingTab()
 
     end
 
-    imgui.EndChild()
-
-    imgui.PopStyleColor(1)
+    endAutoCard()
 
 
 
-    imgui.Spacing()
+    -- CARD: FLOATING LOGO
 
-
-
-    local listRowH = 44 * AL_DPI_SCALE
-
-    local listBoxH = (#Logo.files == 0)
-
-        and (48 * AL_DPI_SCALE)
-
-        or (math.min(#Logo.files, 4) * listRowH + 14 * AL_DPI_SCALE)
-
-    local logoCardH = (458 * AL_DPI_SCALE) + listBoxH
-
-
-
-    imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
-
-    imgui.BeginChild("##card_logo", imgui.ImVec2(-1, logoCardH), true)
+    beginAutoCard("logo")
 
     imgui.TextColored(COL.text, "FLOATING LOGO (PNG / JPG CUSTOM)")
 
@@ -3508,7 +3600,7 @@ local function drawSettingTab()
 
     local lbw = (imgui.GetContentRegionAvail().x - 8 * AL_DPI_SCALE) / 2
 
-    if imgui.Button("SCAN ULANG##logo_scan", imgui.ImVec2(lbw, 34 * AL_DPI_SCALE)) then
+    if imgui.Button("SCAN ULANG##logo_scan", imgui.ImVec2(lbw, 32 * AL_DPI_SCALE)) then
 
         Logo.scan(true)
 
@@ -3520,7 +3612,7 @@ local function drawSettingTab()
 
     imgui.SameLine(0, 8 * AL_DPI_SCALE)
 
-    if drawSelectButton("DEFAULT DEV##logo_def", Logo.selectedFile == "", lbw, 34) then
+    if drawSelectButton("DEFAULT DEV##logo_def", Logo.selectedFile == "", lbw, 32) then
 
         Logo.selectedFile = ""
 
@@ -3544,9 +3636,21 @@ local function drawSettingTab()
 
 
 
+    local listRowH = 42 * AL_DPI_SCALE
+
+    local listBoxH = (#Logo.files == 0)
+
+        and (36 * AL_DPI_SCALE)
+
+        or (math.min(#Logo.files, 4) * listRowH + 10 * AL_DPI_SCALE)
+
+    local cardInnerW = math.max(100 * AL_DPI_SCALE, imgui.GetContentRegionAvail().x - 16 * AL_DPI_SCALE)
+
+
+
     imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.078, 0.078, 0.084, 1.0))
 
-    imgui.BeginChild("##logo_file_list", imgui.ImVec2(-1, listBoxH), true)
+    imgui.BeginChild("##logo_file_list", imgui.ImVec2(cardInnerW, listBoxH), true)
 
     if #Logo.files == 0 then
 
@@ -3554,7 +3658,7 @@ local function drawSettingTab()
 
     else
 
-        local thumbSz = 34 * AL_DPI_SCALE
+        local thumbSz = 32 * AL_DPI_SCALE
 
         for idx, fileName in ipairs(Logo.files) do
 
@@ -3568,7 +3672,7 @@ local function drawSettingTab()
 
             local pickW = math.max(80 * AL_DPI_SCALE, imgui.GetContentRegionAvail().x)
 
-            if drawSelectButton(shortText(fileName, 26) .. "##logopick_" .. tostring(idx), isSel, pickW, 34) then
+            if drawSelectButton(shortText(fileName, 26) .. "##logopick_" .. tostring(idx), isSel, pickW, 32) then
 
                 Logo.selectedFile = fileName
 
@@ -3596,55 +3700,17 @@ local function drawSettingTab()
 
     imgui.TextColored(COL.text, "PANDUAN LOKASI FOLDER")
 
-    imgui.TextDisabled("Path aktif di perangkat ini:")
+    imgui.TextDisabled("Path: " .. normalizePathSlash(Logo.customDir))
 
-    if imgui.TextWrapped then
+    imgui.TextDisabled("Taruh file .png/.jpg/.jpeg di folder atas lalu klik SCAN ULANG.")
 
-        imgui.TextWrapped(normalizePathSlash(Logo.customDir))
-
-    else
-
-        imgui.TextDisabled(normalizePathSlash(Logo.customDir))
-
-    end
-
-    imgui.Spacing()
-
-    local guideText = "Android (MonetLoader): Salin file .png/.jpg/.jpeg ke monetloader/nekohub/custom/ (ikuti path di atas).\n"
-
-        .. "PC (MoonLoader): Salin file .png/.jpg/.jpeg ke moonloader/nekohub/custom/ di direktori GTA SA (ikuti path di atas).\n"
-
-        .. "Tips: Bisa taruh banyak foto sekaligus lalu klik SCAN ULANG. Disarankan PNG transparan 1:1 (128x128 atau 256x256). Aman tidak tertimpa update GitHub."
-
-    if imgui.TextWrapped then
-
-        imgui.PushStyleColor(imgui.Col.Text, COL.textMuted)
-
-        imgui.TextWrapped(guideText)
-
-        imgui.PopStyleColor(1)
-
-    else
-
-        imgui.TextDisabled("Taruh file .png/.jpg/.jpeg ke folder di atas lalu klik SCAN ULANG.")
-
-    end
-
-    imgui.EndChild()
-
-    imgui.PopStyleColor(1)
+    endAutoCard()
 
 
 
-    imgui.Spacing()
+    -- CARD: ANTI-AFK
 
-
-
-    local cardH = (AntiAfk.autoMove[0] and 258 or 190) * AL_DPI_SCALE
-
-    imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
-
-    imgui.BeginChild("##card_antiafk", imgui.ImVec2(-1, cardH), true)
+    beginAutoCard("antiafk")
 
     imgui.TextColored(COL.text, "ANTI-AFK (AUTO /afk)")
 
@@ -3718,19 +3784,13 @@ local function drawSettingTab()
 
     imgui.TextDisabled(string.format("Kode terakhir: %s | Terkirim: %dx", tostring(AntiAfk.lastCode), AntiAfk.cmdCount))
 
-    imgui.EndChild()
-
-    imgui.PopStyleColor(1)
+    endAutoCard()
 
 
 
-    imgui.Spacing()
+    -- CARD: KONFIGURASI OTOMATIS
 
-
-
-    imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
-
-    imgui.BeginChild("##card_cfg", imgui.ImVec2(-1, 124 * AL_DPI_SCALE), true)
+    beginAutoCard("cfg")
 
     imgui.TextColored(COL.text, "KONFIGURASI OTOMATIS")
 
@@ -3758,25 +3818,19 @@ local function drawSettingTab()
 
     local confirmReset = nowClk < Config.resetConfirmUntil
 
-    if imgui.Button(confirmReset and "KLIK LAGI: RESET DEFAULT##hub_resetcfg" or "RESET SETTING KE DEFAULT##hub_resetcfg", imgui.ImVec2(-1, 34 * AL_DPI_SCALE)) then
+    if imgui.Button(confirmReset and "KLIK LAGI: RESET DEFAULT##hub_resetcfg" or "RESET SETTING KE DEFAULT##hub_resetcfg", imgui.ImVec2(-1, 32 * AL_DPI_SCALE)) then
 
         if confirmReset then Config.resetDefaults() else Config.resetConfirmUntil = nowClk + 3.0 end
 
     end
 
-    imgui.EndChild()
-
-    imgui.PopStyleColor(1)
+    endAutoCard()
 
 
 
-    imgui.Spacing()
+    -- CARD: UPDATE GITHUB
 
-
-
-    imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
-
-    imgui.BeginChild("##card_upd", imgui.ImVec2(-1, 128 * AL_DPI_SCALE), true)
+    beginAutoCard("upd")
 
     imgui.TextColored(COL.text, "UPDATE GITHUB")
 
@@ -3798,15 +3852,13 @@ local function drawSettingTab()
 
     end
 
-    if imgui.Button(Updater.busy and "SEDANG UPDATE...##hub_upd" or "CEK & UPDATE GITHUB##hub_upd", imgui.ImVec2(-1, 34 * AL_DPI_SCALE)) then
+    if imgui.Button(Updater.busy and "SEDANG UPDATE...##hub_upd" or "CEK & UPDATE GITHUB##hub_upd", imgui.ImVec2(-1, 32 * AL_DPI_SCALE)) then
 
         Updater.checkAndUpdate()
 
     end
 
-    imgui.EndChild()
-
-    imgui.PopStyleColor(1)
+    endAutoCard()
 
 end
 
@@ -4010,7 +4062,7 @@ end
 
 -- ============================================================
 
--- FLOATING LOGO (NATIVE IMGUI DRAG - ANTI BALIK POJOK KIRI ATAS)
+-- FLOATING LOGO (FIX ANDROID DRAG: TIDAK BUKA PANEL SAAT LEPAS)
 
 -- ============================================================
 
@@ -4030,21 +4082,15 @@ imgui.OnFrame(
 
         local btnSize = clamp(Logo.size[0], 44, 96) * AL_DPI_SCALE
 
-        local winSize = btnSize
-
         local cornerR = btnSize * 0.25
 
         local logoTex = Logo.getActiveLogo()
 
+        local maxX = math.max(0, dispW - btnSize)
+
+        local maxY = math.max(0, dispH - btnSize)
 
 
-        local maxX = math.max(0, dispW - winSize)
-
-        local maxY = math.max(0, dispH - winSize)
-
-
-
-        -- Set posisi awal SEKALI saat dispW/dispH sudah valid (bukan 0)
 
         if not floatState.initDone then
 
@@ -4052,21 +4098,17 @@ imgui.OnFrame(
 
             local initY = (floatState.savedY and floatState.savedY > 0) and floatState.savedY or clamp(dispH * 0.30, 120 * AL_DPI_SCALE, maxY)
 
-            initX = clamp(initX, 0, maxX)
+            floatState.savedX = clamp(initX, 0, maxX)
 
-            initY = clamp(initY, 0, maxY)
+            floatState.savedY = clamp(initY, 0, maxY)
 
-            imgui.SetNextWindowPos(imgui.ImVec2(initX, initY), imgui.Cond.Always)
-
-            floatState.savedX = initX
-
-            floatState.savedY = initY
+            imgui.SetNextWindowPos(imgui.ImVec2(floatState.savedX, floatState.savedY), imgui.Cond.Always)
 
             floatState.initDone = true
 
         end
 
-        imgui.SetNextWindowSize(imgui.ImVec2(winSize, winSize), imgui.Cond.Always)
+        imgui.SetNextWindowSize(imgui.ImVec2(btnSize, btnSize), imgui.Cond.Always)
 
 
 
@@ -4172,59 +4214,79 @@ imgui.OnFrame(
 
 
 
-        -- Simpan posisi setiap kali window berpindah (tidak bergantung IsMouseReleased saat hovered)
-
-        local clampedX = clamp(wp.x, 0, maxX)
-
-        local clampedY = clamp(wp.y, 0, maxY)
-
-        if math.abs(clampedX - (floatState.savedX or 0)) > 1 or math.abs(clampedY - (floatState.savedY or 0)) > 1 then
-
-            floatState.savedX = clampedX
-
-            floatState.savedY = clampedY
-
-            Config.markDirty()
-
-        end
-
-
-
-        if clampedX ~= wp.x or clampedY ~= wp.y then
-
-            if imgui.SetWindowPosVec2 then
-
-                imgui.SetWindowPosVec2(imgui.ImVec2(clampedX, clampedY))
-
-            elseif imgui.SetWindowPos then
-
-                imgui.SetWindowPos(imgui.ImVec2(clampedX, clampedY))
-
-            end
-
-        end
-
-
+        -- Lacak pergerakan maksimum selama jari menempel (anti salah deteksi tap/drag)
 
         local hovered = imgui.IsWindowHovered()
 
-        if hovered and imgui.IsMouseClicked(0) then
+        local down = imgui.IsMouseDown(0)
 
-            floatState.pressX = clampedX
 
-            floatState.pressY = clampedY
+
+        if not floatState.touchDown and hovered and down then
+
+            floatState.touchDown = true
+
+            floatState.startX = wp.x
+
+            floatState.startY = wp.y
+
+            floatState.maxMove = 0
 
         end
 
-        if hovered and imgui.IsMouseReleased(0) then
 
-            local movedDist = math.abs(clampedX - floatState.pressX) + math.abs(clampedY - floatState.pressY)
 
-            if movedDist < (10 * AL_DPI_SCALE) then
+        if floatState.touchDown then
 
-                minimized[0] = false
+            local cx = clamp(wp.x, 0, maxX)
 
-                show[0] = true
+            local cy = clamp(wp.y, 0, maxY)
+
+            local moved = math.abs(cx - floatState.startX) + math.abs(cy - floatState.startY)
+
+            if moved > floatState.maxMove then
+
+                floatState.maxMove = moved
+
+            end
+
+
+
+            if down then
+
+                if moved > (4 * AL_DPI_SCALE) then
+
+                    floatState.savedX = cx
+
+                    floatState.savedY = cy
+
+                end
+
+            else
+
+                floatState.touchDown = false
+
+                if floatState.maxMove < (14 * AL_DPI_SCALE) then
+
+                    minimized[0] = false
+
+                    show[0] = true
+
+                else
+
+                    if imgui.SetWindowPosVec2 then
+
+                        imgui.SetWindowPosVec2(imgui.ImVec2(floatState.savedX, floatState.savedY))
+
+                    elseif imgui.SetWindowPos then
+
+                        imgui.SetWindowPos(imgui.ImVec2(floatState.savedX, floatState.savedY))
+
+                    end
+
+                    Config.markDirty()
+
+                end
 
             end
 
@@ -4246,7 +4308,7 @@ imgui.OnFrame(
 
 -- ============================================================
 
--- UI PANEL UTAMA (MONOCHROME + SIDEBAR + RESIZE BEBAS)
+-- UI PANEL UTAMA (DINAMIS SEPERTI WINDOWS, RESIZE BEBAS)
 
 -- ============================================================
 
@@ -4270,7 +4332,7 @@ imgui.OnFrame(
 
                 imgui.SetNextWindowSizeConstraints(
 
-                    imgui.ImVec2(420 * AL_DPI_SCALE, 280 * AL_DPI_SCALE),
+                    imgui.ImVec2(400 * AL_DPI_SCALE, 240 * AL_DPI_SCALE),
 
                     imgui.ImVec2(dispW - 12 * AL_DPI_SCALE, dispH - 12 * AL_DPI_SCALE)
 
@@ -4282,7 +4344,7 @@ imgui.OnFrame(
 
                 local initW = clamp(dispW * 0.62, 500 * AL_DPI_SCALE, dispW - 36 * AL_DPI_SCALE)
 
-                local initH = clamp(dispH * 0.56, 330 * AL_DPI_SCALE, dispH - 40 * AL_DPI_SCALE)
+                local initH = clamp(dispH * 0.46, 280 * AL_DPI_SCALE, dispH - 40 * AL_DPI_SCALE)
 
                 imgui.SetNextWindowSize(imgui.ImVec2(initW, initH), imgui.Cond.Once)
 
@@ -4290,7 +4352,7 @@ imgui.OnFrame(
 
             else
 
-                imgui.SetNextWindowSize(imgui.ImVec2(560 * AL_DPI_SCALE, 405 * AL_DPI_SCALE), imgui.Cond.FirstUseEver)
+                imgui.SetNextWindowSize(imgui.ImVec2(560 * AL_DPI_SCALE, 350 * AL_DPI_SCALE), imgui.Cond.FirstUseEver)
 
             end
 
@@ -4456,11 +4518,13 @@ imgui.OnFrame(
 
 
 
-        -- ===== BODY: SIDEBAR KIRI + KONTEN KANAN =====
+        -- ===== BODY DINAMIS: SIDEBAR KIRI + KONTEN KANAN (MENYATU) =====
 
-        local bodyH = math.max(180 * AL_DPI_SCALE, imgui.GetContentRegionAvail().y - 2 * AL_DPI_SCALE)
+        local avail = imgui.GetContentRegionAvail()
 
-        local sideW = 124 * AL_DPI_SCALE
+        local bodyH = math.max(120 * AL_DPI_SCALE, avail.y)
+
+        local sideW = clamp(avail.x * 0.19, 95 * AL_DPI_SCALE, 130 * AL_DPI_SCALE)
 
 
 
@@ -4540,9 +4604,11 @@ imgui.OnFrame(
 
 
 
-        imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.075, 0.075, 0.080, 1.0))
+        -- Transparan & tanpa border: menyatu dengan window utama saat di-resize
 
-        imgui.BeginChild("##hub_content", imgui.ImVec2(-1, bodyH), true)
+        imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0, 0, 0, 0))
+
+        imgui.BeginChild("##hub_content", imgui.ImVec2(0, bodyH), false)
 
 
 
