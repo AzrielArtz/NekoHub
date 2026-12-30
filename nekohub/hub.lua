@@ -1,6 +1,6 @@
 -- nekohub/hub.lua
 -- Core Hub: shared helpers, Config, Hotkey PC, Multi-Custom Logo (PNG/JPG/JPEG),
--- UI frame (Monochrome Minimalist + Sidebar + Responsive Android + Floating Logo sudut halus),
+-- UI frame (Monochrome Minimalist + Sidebar + Responsive Android + Draggable Floating Logo sudut halus),
 -- samp.events, module loader, auto-updater, anti-afk (auto /afk), main loop.
 local loaderEnv = ... or {}
 
@@ -190,17 +190,6 @@ local function pushStyleVarVec2(var, val)
         return true
     end
     return false
-end
-
-local function setWindowPosSafe(x, y)
-    local pos = imgui.ImVec2(x, y)
-    if imgui.SetWindowPosVec2 then
-        local ok = pcall(imgui.SetWindowPosVec2, pos)
-        if ok then return end
-    end
-    if imgui.SetWindowPos then
-        pcall(imgui.SetWindowPos, pos)
-    end
 end
 
 local function colorU32(vec4, fallback)
@@ -459,8 +448,19 @@ if modDir:sub(-1) ~= "/" and modDir:sub(-1) ~= "\\" then modDir = modDir .. "/" 
 local show = imgui.new.bool(false)
 local minimized = imgui.new.bool(false)
 local activePage = 0
-local floatWasDragging = false
 local hubWantTextInput = false
+
+-- Posisi floating logo dikelola langsung agar tidak pernah nge-stuck di imgui.ini
+local floatPos = {
+    x = nil, -- di-init otomatis saat frame pertama
+    y = nil,
+    dragging = false,
+    moved = false,
+    startMouseX = 0,
+    startMouseY = 0,
+    startPosX = 0,
+    startPosY = 0,
+}
 
 local Fish, Sweep, Pilot, Mech
 local modErrors = {}
@@ -795,7 +795,6 @@ function Logo.scan(clearCache)
                 local guard = 0
                 repeat
                     guard = guard + 1
-                    -- lewati direktori (FILE_ATTRIBUTE_DIRECTORY = 0x10)
                     if bit and bit.band then
                         if bit.band(tonumber(data.dwFileAttributes) or 0, 0x10) == 0 then
                             recordEntry(ffi.string(data.cFileName))
@@ -1396,6 +1395,10 @@ function Config.serialize()
         "logo_custom_file = " .. tostring(Logo.selectedFile or ""),
         "logo_size = " .. tostring(clamp(Logo.size[0], 44, 96)),
     }
+    if floatPos.x ~= nil and floatPos.y ~= nil then
+        table.insert(lines, "logo_pos_x = " .. tostring(math.floor(floatPos.x + 0.5)))
+        table.insert(lines, "logo_pos_y = " .. tostring(math.floor(floatPos.y + 0.5)))
+    end
     for _, mod in ipairs({ Fish, Sweep, Pilot, Mech }) do
         if mod and mod.getConfigLines then
             local ok, ml = pcall(mod.getConfigLines)
@@ -1521,6 +1524,14 @@ function Config.load()
     if parsed.logo_size ~= nil then
         Logo.size[0] = parseIntClamped(parsed.logo_size, 54, 44, 96)
     end
+    if parsed.logo_pos_x ~= nil and parsed.logo_pos_y ~= nil then
+        local px = tonumber(parsed.logo_pos_x)
+        local py = tonumber(parsed.logo_pos_y)
+        if px and py and (px > 10 or py > 10) then
+            floatPos.x = px
+            floatPos.y = py
+        end
+    end
 
     for _, mod in ipairs({ Fish, Sweep, Pilot, Mech }) do
         if mod and mod.loadConfig then pcall(mod.loadConfig, parsed) end
@@ -1541,6 +1552,8 @@ function Config.resetDefaults()
     Hotkey.statusText = "Direset ke [" .. Hotkey.getKeyName(Hotkey.vk) .. "]"
     Logo.selectedFile = ""
     Logo.size[0] = 54
+    floatPos.x = nil
+    floatPos.y = nil
     for _, mod in ipairs({ Fish, Sweep, Pilot, Mech }) do
         if mod and mod.resetConfig then pcall(mod.resetConfig) end
     end
@@ -1567,7 +1580,7 @@ local function countActiveModules()
 end
 
 -- ============================================================
--- DASHBOARD HOME (MINIMALIS GRID 2x2)
+-- DASHBOARD HOME (MINIMALIS GRID 2x2 AUTO-FIT)
 -- ============================================================
 local function drawHomeTab()
     imgui.TextColored(COL.text, "DASHBOARD")
@@ -1575,9 +1588,11 @@ local function drawHomeTab()
     imgui.Spacing()
 
     local availW = imgui.GetContentRegionAvail().x
+    local availH = imgui.GetContentRegionAvail().y
     local gap = 8 * AL_DPI_SCALE
     local cardW = (availW - gap) / 2
-    local cardH = 114 * AL_DPI_SCALE
+    local afkH = 74 * AL_DPI_SCALE
+    local cardH = math.max(106 * AL_DPI_SCALE, (availH - afkH - 28 * AL_DPI_SCALE) / 2)
 
     local function drawCard(name, title, mod, pageIdx, line1, line2, idPrefix)
         imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
@@ -1632,7 +1647,7 @@ local function drawHomeTab()
 
     -- Kartu ringkas Anti-AFK
     imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
-    imgui.BeginChild("##card_home_afk", imgui.ImVec2(-1, 78 * AL_DPI_SCALE), true, imgui.WindowFlags.NoScrollbar)
+    imgui.BeginChild("##card_home_afk", imgui.ImVec2(-1, afkH), true, imgui.WindowFlags.NoScrollbar)
     imgui.TextColored(COL.text, "ANTI-AFK")
     imgui.SameLine()
     imgui.TextColored(AntiAfk.enabled[0] and COL.on or COL.off, AntiAfk.enabled[0] and "● ACTIVE" or "○ OFF")
@@ -1997,18 +2012,32 @@ function sampev.onDisableRaceCheckpoint()
 end
 
 -- ============================================================
--- FLOATING LOGO (MUNCUL SAAT DI-MINIMIZE, BISA DIGESER,
--- TANPA BORDER & SUDUT HALUS)
+-- FLOATING LOGO (DRAGGABLE MULUS, ANTI-STUCK, SUDUT HALUS)
 -- ============================================================
 imgui.OnFrame(
     function() return minimized[0] and not show[0] end,
     function()
+        local io = imgui.GetIO()
+        local dispW, dispH = io.DisplaySize.x, io.DisplaySize.y
         local btnSize = clamp(Logo.size[0], 44, 96) * AL_DPI_SCALE
         local winSize = btnSize
         local cornerR = btnSize * 0.25 -- 0.25 = sudut halus (squircle), 0.5 = bulat penuh
         local logoTex = Logo.getActiveLogo()
 
-        imgui.SetNextWindowPos(imgui.ImVec2(24 * AL_DPI_SCALE, 180 * AL_DPI_SCALE), imgui.Cond.FirstUseEver)
+        local maxX = math.max(0, dispW - winSize)
+        local maxY = math.max(0, dispH - winSize)
+
+        -- Inisialisasi posisi default aman (tidak menumpuk di atas minimap)
+        if floatPos.x == nil or floatPos.y == nil then
+            floatPos.x = clamp(dispW * 0.22, 180 * AL_DPI_SCALE, maxX)
+            floatPos.y = clamp(dispH * 0.28, 120 * AL_DPI_SCALE, maxY)
+        else
+            floatPos.x = clamp(floatPos.x, 0, maxX)
+            floatPos.y = clamp(floatPos.y, 0, maxY)
+        end
+
+        -- Selalu ikuti floatPos supaya tidak pernah nge-stuck di imgui.ini
+        imgui.SetNextWindowPos(imgui.ImVec2(floatPos.x, floatPos.y), imgui.Cond.Always)
         imgui.SetNextWindowSize(imgui.ImVec2(winSize, winSize), imgui.Cond.Always)
 
         local varCount = 0
@@ -2036,10 +2065,12 @@ imgui.OnFrame(
 
         local flags = imgui.WindowFlags.NoTitleBar
             + imgui.WindowFlags.NoResize
+            + imgui.WindowFlags.NoMove
             + imgui.WindowFlags.NoCollapse
             + imgui.WindowFlags.NoScrollbar
             + imgui.WindowFlags.NoScrollWithMouse
             + (imgui.WindowFlags.NoBackground or 0)
+            + (imgui.WindowFlags.NoSavedSettings or 0)
 
         imgui.Begin("##nekohub_float_logo", nil, flags)
 
@@ -2066,20 +2097,42 @@ imgui.OnFrame(
             end)
         end
 
-        if imgui.IsItemActive() and imgui.IsMouseDragging(0, 6.0) then
-            floatWasDragging = true
-            local io = imgui.GetIO()
-            local d = io.MouseDelta
-            local wp = imgui.GetWindowPos()
-            local nx = clamp(wp.x + d.x, 0, math.max(0, io.DisplaySize.x - winSize))
-            local ny = clamp(wp.y + d.y, 0, math.max(0, io.DisplaySize.y - winSize))
-            setWindowPosSafe(nx, ny)
-        elseif not imgui.IsItemActive() then
-            if clicked and not floatWasDragging then
+        -- Logika drag manual berbasis posisi layar (stabil di sentuhan Android & mouse PC)
+        local mp = io.MousePos
+        if imgui.IsItemActive() then
+            if not floatPos.dragging then
+                floatPos.dragging = true
+                floatPos.moved = false
+                floatPos.startMouseX = mp.x
+                floatPos.startMouseY = mp.y
+                floatPos.startPosX = floatPos.x
+                floatPos.startPosY = floatPos.y
+            else
+                local dx = mp.x - floatPos.startMouseX
+                local dy = mp.y - floatPos.startMouseY
+                local thresh = 6 * AL_DPI_SCALE
+                if math.abs(dx) > thresh or math.abs(dy) > thresh then
+                    floatPos.moved = true
+                end
+                if floatPos.moved then
+                    floatPos.x = clamp(floatPos.startPosX + dx, 0, maxX)
+                    floatPos.y = clamp(floatPos.startPosY + dy, 0, maxY)
+                end
+            end
+        else
+            if floatPos.dragging then
+                if floatPos.moved then
+                    Config.markDirty()
+                elseif clicked then
+                    minimized[0] = false
+                    show[0] = true
+                end
+                floatPos.dragging = false
+                floatPos.moved = false
+            elseif clicked then
                 minimized[0] = false
                 show[0] = true
             end
-            floatWasDragging = false
         end
 
         imgui.End()
@@ -2099,8 +2152,8 @@ imgui.OnFrame(
 
         local dispW, dispH = io.DisplaySize.x, io.DisplaySize.y
         if IS_ANDROID and dispW > 0 and dispH > 0 then
-            local targetW = clamp(dispW * 0.72, 560 * AL_DPI_SCALE, dispW - 24 * AL_DPI_SCALE)
-            local targetH = clamp(dispH * 0.80, 420 * AL_DPI_SCALE, dispH - 24 * AL_DPI_SCALE)
+            local targetW = clamp(dispW * 0.64, 540 * AL_DPI_SCALE, dispW - 32 * AL_DPI_SCALE)
+            local targetH = clamp(dispH * 0.68, 390 * AL_DPI_SCALE, dispH - 36 * AL_DPI_SCALE)
             imgui.SetNextWindowSize(imgui.ImVec2(targetW, targetH), imgui.Cond.Always)
             imgui.SetNextWindowPos(imgui.ImVec2((dispW - targetW) * 0.5, (dispH - targetH) * 0.5), imgui.Cond.FirstUseEver)
         else
@@ -2190,7 +2243,7 @@ imgui.OnFrame(
         imgui.Separator()
         imgui.Spacing()
 
-        -- ===== BODY: SIDEBAR KIRI (SCROLLABLE) + KONTEN KANAN =====
+        -- ===== BODY: SIDEBAR KIRI (SCROLLABLE & PADAT) + KONTEN KANAN =====
         local bodyH = math.max(200 * AL_DPI_SCALE, imgui.GetContentRegionAvail().y - 4 * AL_DPI_SCALE)
         local sideW = 132 * AL_DPI_SCALE
 
@@ -2209,7 +2262,7 @@ imgui.OnFrame(
         local navAvailW = imgui.GetContentRegionAvail().x
         for _, item in ipairs(navItems) do
             local tag = item.on and (item.label .. "  ●") or item.label
-            if drawSelectButton(tag .. "##hubnav_" .. item.id, activePage == item.id, navAvailW, 38) then
+            if drawSelectButton(tag .. "##hubnav_" .. item.id, activePage == item.id, navAvailW, 34) then
                 activePage = item.id
             end
         end
