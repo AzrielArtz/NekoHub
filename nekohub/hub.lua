@@ -1,6 +1,6 @@
 -- nekohub/hub.lua
 -- Core Hub: shared helpers, Config, Hotkey PC, Multi-Custom Logo (PNG/JPG/JPEG),
--- UI frame (Monochrome Minimalist + Sidebar + Responsive Android + Draggable Floating Logo sudut halus),
+-- UI frame (Monochrome Minimalist + Sidebar + Responsive Android Fit + Native Draggable Floating Logo),
 -- samp.events, module loader, auto-updater, anti-afk (auto /afk), main loop.
 local loaderEnv = ... or {}
 
@@ -240,11 +240,11 @@ end
 -- ANTI-AFK (AUTO CMD /afk <kode> + OPSIONAL BOLAK-BALIK)
 -- ============================================================
 local AntiAfk = {
-    enabled     = imgui.new.bool(false), -- default OFF saat load
-    autoCmd     = imgui.new.bool(true),  -- otomatis kirim /afk <kode>
-    autoMove    = imgui.new.bool(false), -- opsional: gerak bolak-balik
-    interval    = imgui.new.int(60),     -- detik (untuk gerak bolak-balik)
-    duration    = imgui.new.int(300),    -- ms (untuk gerak bolak-balik)
+    enabled     = imgui.new.bool(false),
+    autoCmd     = imgui.new.bool(true),
+    autoMove    = imgui.new.bool(false),
+    interval    = imgui.new.int(60),
+    duration    = imgui.new.int(300),
     stepBack    = false,
     nextTick    = 0,
     stepping    = false,
@@ -357,7 +357,7 @@ function AntiAfk.tick(now)
 end
 
 -- ============================================================
--- HELPER MATEMATIKA & KENDARAAN BERSAMA (DIPAKAI SWEEP & PILOT)
+-- HELPER MATEMATIKA & KENDARAAN BERSAMA
 -- ============================================================
 local Math = {}
 
@@ -431,7 +431,7 @@ function Math.computeUpcomingTurn(cx, cy, tx, ty, nx, ny)
 end
 
 -- ============================================================
--- CONTEXT BERSAMA UNTUK SEMUA MODUL
+-- CONTEXT BERSAMA
 -- ============================================================
 local HUB_MAIN_CMD   = normalizeChatCmd(CUSTOM_COMMANDS.HUB_MAIN)
 local HUB_ALT_CMD    = normalizeChatCmd(CUSTOM_COMMANDS.HUB_ALT)
@@ -450,16 +450,13 @@ local minimized = imgui.new.bool(false)
 local activePage = 0
 local hubWantTextInput = false
 
--- Posisi floating logo dikelola langsung agar tidak pernah nge-stuck di imgui.ini
-local floatPos = {
-    x = nil, -- di-init otomatis saat frame pertama
-    y = nil,
-    dragging = false,
-    moved = false,
-    startMouseX = 0,
-    startMouseY = 0,
-    startPosX = 0,
-    startPosY = 0,
+-- Tracking native window drag untuk floating logo
+local floatState = {
+    initDone = false,
+    savedX = nil,
+    savedY = nil,
+    pressX = 0,
+    pressY = 0,
 }
 
 local Fish, Sweep, Pilot, Mech
@@ -481,7 +478,7 @@ local Config = {
 }
 
 -- ============================================================
--- CUSTOM SHORTCUT PC (TOGGLE OPEN / HIDE)
+-- CUSTOM SHORTCUT PC
 -- ============================================================
 local okVkLib, vkeysLib = pcall(require, "vkeys")
 local VK_NAMES = {
@@ -504,9 +501,9 @@ local VK_NAMES = {
 }
 
 local Hotkey = {
-    DEFAULT_VK = 0x2D, -- Insert
-    vk = 0x2D,         -- 0 = nonaktif
-    mode = "close",    -- "close" | "minimize"
+    DEFAULT_VK = 0x2D,
+    vk = 0x2D,
+    mode = "close",
     recording = false,
     recordStartAt = 0,
     ignoreUntil = 0,
@@ -626,12 +623,12 @@ function Hotkey.tick(now)
 end
 
 -- ============================================================
--- MULTI-CUSTOM LOGO (PNG / JPG / JPEG + WIN32 FFI + MEM FALLBACK)
+-- MULTI-CUSTOM LOGO
 -- ============================================================
 local Logo = {
     customDir    = modDir .. "custom/",
     defaultPath  = modDir .. "resource/logo.png",
-    selectedFile = "", -- "" = pakai default developer
+    selectedFile = "",
     size         = imgui.new.int(54),
     files        = {},
     texCache     = {},
@@ -762,7 +759,6 @@ function Logo.scan(clearCache)
         end
     end
 
-    -- Metode 1 (PC): Win32 FindFirstFileA via FFI (akurat & tanpa membuka cmd.exe)
     if (not IS_ANDROID) and ffi then
         pcall(function()
             if not _G.__NH_WIN32_FIND_DEF then
@@ -808,7 +804,6 @@ function Logo.scan(clearCache)
         end)
     end
 
-    -- Metode 2: LuaFileSystem (fallback Android / jika FFI tidak aktif)
     if #found == 0 then
         local okLfs, lfs = pcall(require, "lfs")
         if okLfs and lfs and lfs.dir then
@@ -822,7 +817,6 @@ function Logo.scan(clearCache)
         end
     end
 
-    -- Metode 3: Fallback ls HANYA untuk Android (JANGAN pakai dir/cmd di PC)
     if #found == 0 and IS_ANDROID and io.popen then
         local cleanDir = Logo.customDir:gsub("[/\\]+$", "")
         local cmd = 'ls -1 "' .. cleanDir .. '" 2>/dev/null'
@@ -868,7 +862,6 @@ function Logo.getTextureForPath(path)
     if hdr == "MISSING" then return fail("file tidak ada di disk") end
     if hdr == "EMPTY" then return fail("file 0 byte") end
 
-    -- Attempt 1: CreateTextureFromFile
     local fileErr = "no_file_api"
     if imgui.CreateTextureFromFile then
         local ok, tex = pcall(imgui.CreateTextureFromFile, nPath)
@@ -881,7 +874,6 @@ function Logo.getTextureForPath(path)
             or ("err(" .. hdr .. "):" .. shortText(tostring(tex), 24))
     end
 
-    -- Attempt 2: CreateTextureFromFileInMemory (bypass path quirks)
     local memTex, memErr = tryCreateTextureFromMemory(nPath)
     if memTex then
         Logo.texCache[key] = memTex
@@ -1065,7 +1057,7 @@ Pilot = loadModule("pilot")
 Mech  = loadModule("mech")
 
 -- ============================================================
--- AUTO-UPDATER LANGSUNG DARI PANEL (GITHUB - PC & ANDROID)
+-- AUTO-UPDATER LANGSUNG DARI PANEL
 -- ============================================================
 local Updater = {
     REPO_RAW_BASE = (loaderEnv.repoRawBase and loaderEnv.repoRawBase ~= "")
@@ -1374,7 +1366,7 @@ function Updater.checkAndUpdate()
 end
 
 -- ============================================================
--- KONFIGURASI TERPUSAT (MODUL MENYUMBANG BARIS MASING-MASING)
+-- KONFIGURASI TERPUSAT
 -- ============================================================
 function Config.resolvePath()
     if Config.activePath then return Config.activePath end
@@ -1395,9 +1387,9 @@ function Config.serialize()
         "logo_custom_file = " .. tostring(Logo.selectedFile or ""),
         "logo_size = " .. tostring(clamp(Logo.size[0], 44, 96)),
     }
-    if floatPos.x ~= nil and floatPos.y ~= nil then
-        table.insert(lines, "logo_pos_x = " .. tostring(math.floor(floatPos.x + 0.5)))
-        table.insert(lines, "logo_pos_y = " .. tostring(math.floor(floatPos.y + 0.5)))
+    if floatState.savedX ~= nil and floatState.savedY ~= nil then
+        table.insert(lines, "logo_pos_x = " .. tostring(math.floor(floatState.savedX + 0.5)))
+        table.insert(lines, "logo_pos_y = " .. tostring(math.floor(floatState.savedY + 0.5)))
     end
     for _, mod in ipairs({ Fish, Sweep, Pilot, Mech }) do
         if mod and mod.getConfigLines then
@@ -1528,8 +1520,8 @@ function Config.load()
         local px = tonumber(parsed.logo_pos_x)
         local py = tonumber(parsed.logo_pos_y)
         if px and py and (px > 10 or py > 10) then
-            floatPos.x = px
-            floatPos.y = py
+            floatState.savedX = px
+            floatState.savedY = py
         end
     end
 
@@ -1552,8 +1544,9 @@ function Config.resetDefaults()
     Hotkey.statusText = "Direset ke [" .. Hotkey.getKeyName(Hotkey.vk) .. "]"
     Logo.selectedFile = ""
     Logo.size[0] = 54
-    floatPos.x = nil
-    floatPos.y = nil
+    floatState.savedX = nil
+    floatState.savedY = nil
+    floatState.initDone = false
     for _, mod in ipairs({ Fish, Sweep, Pilot, Mech }) do
         if mod and mod.resetConfig then pcall(mod.resetConfig) end
     end
@@ -1580,19 +1573,19 @@ local function countActiveModules()
 end
 
 -- ============================================================
--- DASHBOARD HOME (MINIMALIS GRID 2x2 AUTO-FIT)
+-- DASHBOARD HOME (AUTO-FIT PENUH, TANPA RUANG KOSONG BAWAH)
 -- ============================================================
 local function drawHomeTab()
     imgui.TextColored(COL.text, "DASHBOARD")
-    imgui.TextDisabled("Ringkasan status modul. Pilih dari sidebar kiri untuk pengaturan lengkap.")
+    imgui.TextDisabled("Ringkasan status modul. Pilih dari sidebar kiri.")
     imgui.Spacing()
 
     local availW = imgui.GetContentRegionAvail().x
     local availH = imgui.GetContentRegionAvail().y
-    local gap = 8 * AL_DPI_SCALE
+    local gap = 6 * AL_DPI_SCALE
     local cardW = (availW - gap) / 2
-    local afkH = 74 * AL_DPI_SCALE
-    local cardH = math.max(106 * AL_DPI_SCALE, (availH - afkH - 28 * AL_DPI_SCALE) / 2)
+    local afkH = math.max(66 * AL_DPI_SCALE, availH * 0.24)
+    local cardH = math.max(92 * AL_DPI_SCALE, (availH - afkH - (gap * 2) - 4 * AL_DPI_SCALE) / 2)
 
     local function drawCard(name, title, mod, pageIdx, line1, line2, idPrefix)
         imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
@@ -1601,16 +1594,22 @@ local function drawHomeTab()
         imgui.SameLine()
         if mod then
             imgui.TextColored(mod.enabled and COL.on or COL.off, mod.enabled and "●" or "○")
-            imgui.TextDisabled(shortText(line1, 32))
-            imgui.TextDisabled(shortText(line2, 32))
-            imgui.Spacing()
+            imgui.TextDisabled(shortText(line1, 30))
+            imgui.TextDisabled(shortText(line2, 30))
+
             local innerW = imgui.GetContentRegionAvail().x
+            local btnH = 28 * AL_DPI_SCALE
+            local remY = imgui.GetContentRegionAvail().y - btnH - 2 * AL_DPI_SCALE
+            if remY > 2 * AL_DPI_SCALE then
+                imgui.Dummy(imgui.ImVec2(1, remY))
+            end
+
             local bw = (innerW - 6 * AL_DPI_SCALE) / 2
-            if drawSelectButton(mod.enabled and ("OFF##t_" .. idPrefix) or ("ON##t_" .. idPrefix), mod.enabled, bw, 32) then
+            if drawSelectButton(mod.enabled and ("OFF##t_" .. idPrefix) or ("ON##t_" .. idPrefix), mod.enabled, bw, 28) then
                 mod.toggle()
             end
-            imgui.SameLine()
-            if imgui.Button("OPEN##o_" .. idPrefix, imgui.ImVec2(bw, 32 * AL_DPI_SCALE)) then
+            imgui.SameLine(0, 6 * AL_DPI_SCALE)
+            if imgui.Button("OPEN##o_" .. idPrefix, imgui.ImVec2(bw, btnH)) then
                 activePage = pageIdx
             end
         else
@@ -1631,7 +1630,7 @@ local function drawHomeTab()
         Sweep and ("Jarak: " .. string.format("%.1f m", Sweep.currentDist)) or "-",
         "s")
 
-    imgui.Spacing()
+    imgui.Dummy(imgui.ImVec2(1, gap * 0.5))
 
     drawCard("pilot", "PILOT " .. formatVer(VERSIONS.pilot), Pilot, 3,
         Pilot and ("Target: " .. tostring(Pilot.lastTargetSource)) or "-",
@@ -1643,21 +1642,21 @@ local function drawHomeTab()
         Mech and string.format("Log: %d Comp | %d Mat", Mech.totalLoggedComp, Mech.totalLoggedMat) or "-",
         "m")
 
-    imgui.Spacing()
+    imgui.Dummy(imgui.ImVec2(1, gap * 0.5))
 
-    -- Kartu ringkas Anti-AFK
+    -- Kartu ringkas Anti-AFK mengisi penuh bagian bawah
     imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
     imgui.BeginChild("##card_home_afk", imgui.ImVec2(-1, afkH), true, imgui.WindowFlags.NoScrollbar)
     imgui.TextColored(COL.text, "ANTI-AFK")
     imgui.SameLine()
     imgui.TextColored(AntiAfk.enabled[0] and COL.on or COL.off, AntiAfk.enabled[0] and "● ACTIVE" or "○ OFF")
-    imgui.SameLine(math.max(180 * AL_DPI_SCALE, imgui.GetWindowWidth() - 150 * AL_DPI_SCALE))
-    if drawSelectButton(AntiAfk.enabled[0] and "OFF##h_afk" or "ON##h_afk", AntiAfk.enabled[0], 64 * AL_DPI_SCALE, 30) then
+    imgui.SameLine(math.max(160 * AL_DPI_SCALE, imgui.GetWindowWidth() - 144 * AL_DPI_SCALE))
+    if drawSelectButton(AntiAfk.enabled[0] and "OFF##h_afk" or "ON##h_afk", AntiAfk.enabled[0], 60 * AL_DPI_SCALE, 28) then
         AntiAfk.enabled[0] = not AntiAfk.enabled[0]
         AntiAfk.statusText = AntiAfk.enabled[0] and "Standby menunggu AFK" or "Nonaktif"
     end
-    imgui.SameLine()
-    if imgui.Button("SET##h_afk_o", imgui.ImVec2(64 * AL_DPI_SCALE, 30 * AL_DPI_SCALE)) then
+    imgui.SameLine(0, 6 * AL_DPI_SCALE)
+    if imgui.Button("SET##h_afk_o", imgui.ImVec2(60 * AL_DPI_SCALE, 28 * AL_DPI_SCALE)) then
         activePage = 5
     end
     imgui.TextDisabled("Status: " .. tostring(AntiAfk.statusText) .. " | Kode: " .. tostring(AntiAfk.lastCode))
@@ -1666,14 +1665,13 @@ local function drawHomeTab()
 end
 
 -- ============================================================
--- MENU SETTING (SHORTCUT PC, LOGO CUSTOM, ANTI-AFK, CONFIG, UPDATE)
+-- MENU SETTING
 -- ============================================================
 local function drawSettingTab()
     imgui.TextColored(COL.text, "SETTING & UTILITAS")
     imgui.TextDisabled("Shortcut PC, logo mengambang, Anti-AFK, config, dan update GitHub.")
     imgui.Spacing()
 
-    -- ===== SHORTCUT PC =====
     local hkCardH = CAN_USE_HOTKEY and (222 * AL_DPI_SCALE) or (86 * AL_DPI_SCALE)
     imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
     imgui.BeginChild("##card_hotkey", imgui.ImVec2(-1, hkCardH), true)
@@ -1725,7 +1723,6 @@ local function drawSettingTab()
 
     imgui.Spacing()
 
-    -- ===== FLOATING LOGO (MULTI-CUSTOM PNG/JPG/JPEG + DIAGNOSTIK) =====
     local listRowH = 44 * AL_DPI_SCALE
     local listBoxH = (#Logo.files == 0)
         and (48 * AL_DPI_SCALE)
@@ -1739,7 +1736,6 @@ local function drawSettingTab()
 
     local activeTex, activeLabel, activeKind = Logo.getActiveLogo()
 
-    -- Preview Logo Aktif
     Logo.drawPreviewBox(activeTex, 48 * AL_DPI_SCALE, 10 * AL_DPI_SCALE)
     imgui.SameLine(0, 10 * AL_DPI_SCALE)
     imgui.BeginGroup()
@@ -1824,7 +1820,6 @@ local function drawSettingTab()
 
     imgui.Spacing()
 
-    -- ===== ANTI-AFK =====
     local cardH = (AntiAfk.autoMove[0] and 258 or 190) * AL_DPI_SCALE
     imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
     imgui.BeginChild("##card_antiafk", imgui.ImVec2(-1, cardH), true)
@@ -1869,7 +1864,6 @@ local function drawSettingTab()
 
     imgui.Spacing()
 
-    -- ===== CONFIG =====
     imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
     imgui.BeginChild("##card_cfg", imgui.ImVec2(-1, 124 * AL_DPI_SCALE), true)
     imgui.TextColored(COL.text, "KONFIGURASI OTOMATIS")
@@ -1893,7 +1887,6 @@ local function drawSettingTab()
 
     imgui.Spacing()
 
-    -- ===== UPDATE GITHUB =====
     imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
     imgui.BeginChild("##card_upd", imgui.ImVec2(-1, 128 * AL_DPI_SCALE), true)
     imgui.TextColored(COL.text, "UPDATE GITHUB")
@@ -1914,7 +1907,7 @@ local function drawSettingTab()
 end
 
 -- ============================================================
--- HOOK SAMP.EVENTS TERPUSAT
+-- HOOK SAMP.EVENTS
 -- ============================================================
 function sampev.onShowDialog(dialogId, style, title, button1, button2, text)
     if Fish then
@@ -2012,7 +2005,8 @@ function sampev.onDisableRaceCheckpoint()
 end
 
 -- ============================================================
--- FLOATING LOGO (DRAGGABLE MULUS, ANTI-STUCK, SUDUT HALUS)
+-- FLOATING LOGO (NATIVE IMGUI DRAG - MULUS DI ANDROID & PC)
+-- Tanpa NoMove agar mimgui sendiri yang memindahkan window saat diseret
 -- ============================================================
 imgui.OnFrame(
     function() return minimized[0] and not show[0] end,
@@ -2021,75 +2015,67 @@ imgui.OnFrame(
         local dispW, dispH = io.DisplaySize.x, io.DisplaySize.y
         local btnSize = clamp(Logo.size[0], 44, 96) * AL_DPI_SCALE
         local winSize = btnSize
-        local cornerR = btnSize * 0.25 -- 0.25 = sudut halus (squircle), 0.5 = bulat penuh
+        local cornerR = btnSize * 0.25
         local logoTex = Logo.getActiveLogo()
 
         local maxX = math.max(0, dispW - winSize)
         local maxY = math.max(0, dispH - winSize)
 
-        -- Inisialisasi posisi default aman (tidak menumpuk di atas minimap)
-        if floatPos.x == nil or floatPos.y == nil then
-            floatPos.x = clamp(dispW * 0.22, 180 * AL_DPI_SCALE, maxX)
-            floatPos.y = clamp(dispH * 0.28, 120 * AL_DPI_SCALE, maxY)
-        else
-            floatPos.x = clamp(floatPos.x, 0, maxX)
-            floatPos.y = clamp(floatPos.y, 0, maxY)
+        -- Set posisi awal SEKALI saja (tidak pakai Cond.Always agar native drag jalan!)
+        if not floatState.initDone then
+            local initX = floatState.savedX or clamp(dispW * 0.20, 160 * AL_DPI_SCALE, maxX)
+            local initY = floatState.savedY or clamp(dispH * 0.28, 120 * AL_DPI_SCALE, maxY)
+            imgui.SetNextWindowPos(imgui.ImVec2(clamp(initX, 0, maxX), clamp(initY, 0, maxY)), imgui.Cond.Always)
+            floatState.initDone = true
         end
-
-        -- Selalu ikuti floatPos supaya tidak pernah nge-stuck di imgui.ini
-        imgui.SetNextWindowPos(imgui.ImVec2(floatPos.x, floatPos.y), imgui.Cond.Always)
         imgui.SetNextWindowSize(imgui.ImVec2(winSize, winSize), imgui.Cond.Always)
 
         local varCount = 0
         if pushStyleVarVec2(imgui.StyleVar.WindowPadding, imgui.ImVec2(0, 0)) then varCount = varCount + 1 end
         if pushStyleVarFloat(imgui.StyleVar.WindowRounding, 0) then varCount = varCount + 1 end
         if pushStyleVarFloat(imgui.StyleVar.WindowBorderSize, 0.0) then varCount = varCount + 1 end
-        if pushStyleVarFloat(imgui.StyleVar.FrameRounding, cornerR) then varCount = varCount + 1 end
-        if pushStyleVarFloat(imgui.StyleVar.FrameBorderSize, 0.0) then varCount = varCount + 1 end
 
-        if logoTex then
-            imgui.PushStyleColor(imgui.Col.WindowBg,      imgui.ImVec4(0, 0, 0, 0))
-            imgui.PushStyleColor(imgui.Col.Border,        imgui.ImVec4(0, 0, 0, 0))
-            imgui.PushStyleColor(imgui.Col.Button,        imgui.ImVec4(0, 0, 0, 0))
-            imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0, 0, 0, 0))
-            imgui.PushStyleColor(imgui.Col.ButtonActive,  imgui.ImVec4(0, 0, 0, 0))
-            imgui.PushStyleColor(imgui.Col.Text,          imgui.ImVec4(1, 1, 1, 1))
-        else
-            imgui.PushStyleColor(imgui.Col.WindowBg,      imgui.ImVec4(0, 0, 0, 0))
-            imgui.PushStyleColor(imgui.Col.Border,        imgui.ImVec4(0, 0, 0, 0))
-            imgui.PushStyleColor(imgui.Col.Button,        imgui.ImVec4(0.11, 0.11, 0.12, 0.92))
-            imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.20, 0.20, 0.22, 0.95))
-            imgui.PushStyleColor(imgui.Col.ButtonActive,  imgui.ImVec4(0.28, 0.28, 0.31, 0.98))
-            imgui.PushStyleColor(imgui.Col.Text,          imgui.ImVec4(0.95, 0.95, 0.97, 1.00))
-        end
+        imgui.PushStyleColor(imgui.Col.WindowBg, imgui.ImVec4(0, 0, 0, 0))
+        imgui.PushStyleColor(imgui.Col.Border,   imgui.ImVec4(0, 0, 0, 0))
 
         local flags = imgui.WindowFlags.NoTitleBar
             + imgui.WindowFlags.NoResize
-            + imgui.WindowFlags.NoMove
             + imgui.WindowFlags.NoCollapse
             + imgui.WindowFlags.NoScrollbar
             + imgui.WindowFlags.NoScrollWithMouse
             + (imgui.WindowFlags.NoBackground or 0)
             + (imgui.WindowFlags.NoSavedSettings or 0)
 
-        imgui.Begin("##nekohub_float_logo", nil, flags)
+        imgui.Begin("##nekohub_float_logo_v2", nil, flags)
 
+        local wp = imgui.GetWindowPos()
         local activeCount = countActiveModules()
-        local p = imgui.GetCursorScreenPos()
-        local clicked
+        local dl = imgui.GetWindowDrawList()
+
+        -- Gambar logo langsung ke drawlist (tidak pakai imgui.Button yang memblokir drag window)
         if logoTex then
-            clicked = imgui.Button("##open_hub_img", imgui.ImVec2(btnSize, btnSize))
-            Logo.drawTexture(logoTex, p.x, p.y, btnSize, btnSize, cornerR)
-        else
-            local label = (activeCount > 0) and ("NH\n" .. tostring(activeCount) .. "●") or "NH"
-            clicked = imgui.Button(label .. "##open_hub", imgui.ImVec2(btnSize, btnSize))
+            Logo.drawTexture(logoTex, wp.x, wp.y, btnSize, btnSize, cornerR)
+        elseif dl and dl.AddRectFilled then
+            pcall(function()
+                dl:AddRectFilled(
+                    imgui.ImVec2(wp.x, wp.y),
+                    imgui.ImVec2(wp.x + btnSize, wp.y + btnSize),
+                    colorU32(imgui.ImVec4(0.11, 0.11, 0.12, 0.94), 0xF01C1C1F),
+                    cornerR
+                )
+                local txt = (activeCount > 0) and ("NH " .. tostring(activeCount)) or "NH"
+                dl:AddText(
+                    imgui.ImVec2(wp.x + btnSize * 0.25, wp.y + btnSize * 0.36),
+                    colorU32(COL.text, 0xFFF0F0F2),
+                    txt
+                )
+            end)
         end
 
-        -- Indikator titik hijau di pojok kanan atas logo saat ada modul aktif
-        if activeCount > 0 and imgui.GetWindowDrawList then
-            local dl = imgui.GetWindowDrawList()
-            local cx = p.x + btnSize - 7 * AL_DPI_SCALE
-            local cy = p.y + 7 * AL_DPI_SCALE
+        -- Titik hijau indikator aktif
+        if activeCount > 0 and dl and dl.AddCircleFilled then
+            local cx = wp.x + btnSize - 7 * AL_DPI_SCALE
+            local cy = wp.y + 7 * AL_DPI_SCALE
             local r = 4.5 * AL_DPI_SCALE
             pcall(function()
                 dl:AddCircleFilled(imgui.ImVec2(cx, cy), r + 1.5 * AL_DPI_SCALE, colorU32(COL.bgMain, 0xF7121111))
@@ -2097,52 +2083,39 @@ imgui.OnFrame(
             end)
         end
 
-        -- Logika drag manual berbasis posisi layar (stabil di sentuhan Android & mouse PC)
-        local mp = io.MousePos
-        if imgui.IsItemActive() then
-            if not floatPos.dragging then
-                floatPos.dragging = true
-                floatPos.moved = false
-                floatPos.startMouseX = mp.x
-                floatPos.startMouseY = mp.y
-                floatPos.startPosX = floatPos.x
-                floatPos.startPosY = floatPos.y
-            else
-                local dx = mp.x - floatPos.startMouseX
-                local dy = mp.y - floatPos.startMouseY
-                local thresh = 6 * AL_DPI_SCALE
-                if math.abs(dx) > thresh or math.abs(dy) > thresh then
-                    floatPos.moved = true
-                end
-                if floatPos.moved then
-                    floatPos.x = clamp(floatPos.startPosX + dx, 0, maxX)
-                    floatPos.y = clamp(floatPos.startPosY + dy, 0, maxY)
-                end
-            end
-        else
-            if floatPos.dragging then
-                if floatPos.moved then
-                    Config.markDirty()
-                elseif clicked then
-                    minimized[0] = false
-                    show[0] = true
-                end
-                floatPos.dragging = false
-                floatPos.moved = false
-            elseif clicked then
+        -- Deteksi TAP untuk membuka panel (dibedakan dari DRAG)
+        local hovered = imgui.IsWindowHovered()
+        if hovered and imgui.IsMouseClicked(0) then
+            floatState.pressX = wp.x
+            floatState.pressY = wp.y
+        end
+        if hovered and imgui.IsMouseReleased(0) then
+            local movedDist = math.abs(wp.x - floatState.pressX) + math.abs(wp.y - floatState.pressY)
+            if movedDist < (10 * AL_DPI_SCALE) then
                 minimized[0] = false
                 show[0] = true
+            else
+                floatState.savedX = clamp(wp.x, 0, maxX)
+                floatState.savedY = clamp(wp.y, 0, maxY)
+                Config.markDirty()
             end
         end
 
+        -- Simpan posisi jika window digeser keluar batas layar
+        local clampedX = clamp(wp.x, 0, maxX)
+        local clampedY = clamp(wp.y, 0, maxY)
+        if clampedX ~= wp.x or clampedY ~= wp.y then
+            imgui.SetWindowPosVec2(imgui.ImVec2(clampedX, clampedY))
+        end
+
         imgui.End()
-        imgui.PopStyleColor(6)
+        imgui.PopStyleColor(2)
         if varCount > 0 then imgui.PopStyleVar(varCount) end
     end
 )
 
 -- ============================================================
--- UI PANEL UTAMA (MONOCHROME + SIDEBAR + RESPONSIVE ANDROID)
+-- UI PANEL UTAMA (MONOCHROME + SIDEBAR + RESPONSIVE ANDROID FIT)
 -- ============================================================
 imgui.OnFrame(
     function() return show[0] end,
@@ -2152,30 +2125,28 @@ imgui.OnFrame(
 
         local dispW, dispH = io.DisplaySize.x, io.DisplaySize.y
         if IS_ANDROID and dispW > 0 and dispH > 0 then
-            local targetW = clamp(dispW * 0.64, 540 * AL_DPI_SCALE, dispW - 32 * AL_DPI_SCALE)
-            local targetH = clamp(dispH * 0.68, 390 * AL_DPI_SCALE, dispH - 36 * AL_DPI_SCALE)
+            local targetW = clamp(dispW * 0.62, 520 * AL_DPI_SCALE, dispW - 36 * AL_DPI_SCALE)
+            local targetH = clamp(dispH * 0.60, 360 * AL_DPI_SCALE, dispH - 40 * AL_DPI_SCALE)
             imgui.SetNextWindowSize(imgui.ImVec2(targetW, targetH), imgui.Cond.Always)
             imgui.SetNextWindowPos(imgui.ImVec2((dispW - targetW) * 0.5, (dispH - targetH) * 0.5), imgui.Cond.FirstUseEver)
         else
             imgui.SetNextWindowSize(imgui.ImVec2(560 * AL_DPI_SCALE, 405 * AL_DPI_SCALE), imgui.Cond.FirstUseEver)
         end
 
-        -- Touch-friendly vars untuk Android & PC
         local varCount = 0
         if pushStyleVarFloat(imgui.StyleVar.WindowRounding, 10 * AL_DPI_SCALE) then varCount = varCount + 1 end
         if pushStyleVarFloat(imgui.StyleVar.ChildRounding, 8 * AL_DPI_SCALE) then varCount = varCount + 1 end
         if pushStyleVarFloat(imgui.StyleVar.FrameRounding, 6 * AL_DPI_SCALE) then varCount = varCount + 1 end
         if pushStyleVarFloat(imgui.StyleVar.ScrollbarRounding, 8 * AL_DPI_SCALE) then varCount = varCount + 1 end
         if pushStyleVarFloat(imgui.StyleVar.GrabRounding, 6 * AL_DPI_SCALE) then varCount = varCount + 1 end
-        if pushStyleVarFloat(imgui.StyleVar.ScrollbarSize, 18 * AL_DPI_SCALE) then varCount = varCount + 1 end
+        if pushStyleVarFloat(imgui.StyleVar.ScrollbarSize, 16 * AL_DPI_SCALE) then varCount = varCount + 1 end
         if pushStyleVarFloat(imgui.StyleVar.GrabMinSize, 18 * AL_DPI_SCALE) then varCount = varCount + 1 end
-        if pushStyleVarVec2(imgui.StyleVar.FramePadding, imgui.ImVec2(10 * AL_DPI_SCALE, 7 * AL_DPI_SCALE)) then varCount = varCount + 1 end
-        if pushStyleVarVec2(imgui.StyleVar.ItemSpacing, imgui.ImVec2(8 * AL_DPI_SCALE, 7 * AL_DPI_SCALE)) then varCount = varCount + 1 end
-        if pushStyleVarVec2(imgui.StyleVar.WindowPadding, imgui.ImVec2(10 * AL_DPI_SCALE, 10 * AL_DPI_SCALE)) then varCount = varCount + 1 end
+        if pushStyleVarVec2(imgui.StyleVar.FramePadding, imgui.ImVec2(8 * AL_DPI_SCALE, 6 * AL_DPI_SCALE)) then varCount = varCount + 1 end
+        if pushStyleVarVec2(imgui.StyleVar.ItemSpacing, imgui.ImVec2(6 * AL_DPI_SCALE, 6 * AL_DPI_SCALE)) then varCount = varCount + 1 end
+        if pushStyleVarVec2(imgui.StyleVar.WindowPadding, imgui.ImVec2(9 * AL_DPI_SCALE, 9 * AL_DPI_SCALE)) then varCount = varCount + 1 end
         if pushStyleVarFloat(imgui.StyleVar.WindowBorderSize, 1.0) then varCount = varCount + 1 end
         if pushStyleVarFloat(imgui.StyleVar.ChildBorderSize, 1.0) then varCount = varCount + 1 end
 
-        -- Palet Monochrome Minimalis (22 warna)
         imgui.PushStyleColor(imgui.Col.WindowBg, COL.bgMain)
         imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
         imgui.PushStyleColor(imgui.Col.Border, COL.border)
@@ -2202,13 +2173,13 @@ imgui.OnFrame(
         local winFlags = imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoCollapse
         imgui.Begin("NEKOHUB##main_window", show, winFlags)
 
-        -- ===== HEADER CUSTOM (MINIMIZE & EXIT RATA KANAN) =====
-        local ctrlW = 42 * AL_DPI_SCALE
-        local ctrlH = 34 * AL_DPI_SCALE
+        -- ===== HEADER CUSTOM =====
+        local ctrlW = 40 * AL_DPI_SCALE
+        local ctrlH = 30 * AL_DPI_SCALE
         local activeCount = countActiveModules()
 
         imgui.BeginGroup()
-        imgui.SetCursorPosY(imgui.GetCursorPosY() + 6 * AL_DPI_SCALE)
+        imgui.SetCursorPosY(imgui.GetCursorPosY() + 4 * AL_DPI_SCALE)
         imgui.TextColored(COL.text, "NEKOHUB")
         imgui.SameLine()
         local verTag = formatVer(HUB_VERSION) .. "  |  AzrielSulvi"
@@ -2222,9 +2193,9 @@ imgui.OnFrame(
         end
         imgui.EndGroup()
 
-        local ctrlX = imgui.GetWindowWidth() - (ctrlW * 2 + 26 * AL_DPI_SCALE)
+        local ctrlX = imgui.GetWindowWidth() - (ctrlW * 2 + 24 * AL_DPI_SCALE)
         imgui.SameLine(ctrlX)
-        imgui.SetCursorPosY(10 * AL_DPI_SCALE)
+        imgui.SetCursorPosY(9 * AL_DPI_SCALE)
         if imgui.Button("—##hub_min", imgui.ImVec2(ctrlW, ctrlH)) then
             show[0] = false
             minimized[0] = true
@@ -2239,13 +2210,11 @@ imgui.OnFrame(
         end
         imgui.PopStyleColor(3)
 
-        imgui.Spacing()
         imgui.Separator()
-        imgui.Spacing()
 
-        -- ===== BODY: SIDEBAR KIRI (SCROLLABLE & PADAT) + KONTEN KANAN =====
-        local bodyH = math.max(200 * AL_DPI_SCALE, imgui.GetContentRegionAvail().y - 4 * AL_DPI_SCALE)
-        local sideW = 132 * AL_DPI_SCALE
+        -- ===== BODY: SIDEBAR KIRI + KONTEN KANAN =====
+        local bodyH = math.max(180 * AL_DPI_SCALE, imgui.GetContentRegionAvail().y - 2 * AL_DPI_SCALE)
+        local sideW = 124 * AL_DPI_SCALE
 
         imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgSidebar)
         imgui.BeginChild("##hub_sidebar", imgui.ImVec2(sideW, bodyH), true)
@@ -2262,12 +2231,12 @@ imgui.OnFrame(
         local navAvailW = imgui.GetContentRegionAvail().x
         for _, item in ipairs(navItems) do
             local tag = item.on and (item.label .. "  ●") or item.label
-            if drawSelectButton(tag .. "##hubnav_" .. item.id, activePage == item.id, navAvailW, 34) then
+            if drawSelectButton(tag .. "##hubnav_" .. item.id, activePage == item.id, navAvailW, 30) then
                 activePage = item.id
             end
         end
 
-        local remainY = imgui.GetContentRegionAvail().y - (38 * AL_DPI_SCALE)
+        local remainY = imgui.GetContentRegionAvail().y - (34 * AL_DPI_SCALE)
         if remainY > 4 * AL_DPI_SCALE then
             imgui.Dummy(imgui.ImVec2(1, remainY))
         end
@@ -2275,7 +2244,7 @@ imgui.OnFrame(
         imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.20, 0.12, 0.12, 1.0))
         imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.38, 0.16, 0.16, 1.0))
         imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.55, 0.20, 0.20, 1.0))
-        if imgui.Button("STOP ALL##hub_stopall", imgui.ImVec2(-1, 34 * AL_DPI_SCALE)) then
+        if imgui.Button("STOP ALL##hub_stopall", imgui.ImVec2(-1, 30 * AL_DPI_SCALE)) then
             stopAllModules()
         end
         imgui.PopStyleColor(3)
@@ -2283,7 +2252,7 @@ imgui.OnFrame(
         imgui.EndChild()
         imgui.PopStyleColor(1)
 
-        imgui.SameLine(0, 8 * AL_DPI_SCALE)
+        imgui.SameLine(0, 6 * AL_DPI_SCALE)
 
         imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.075, 0.075, 0.080, 1.0))
         imgui.BeginChild("##hub_content", imgui.ImVec2(-1, bodyH), true)
