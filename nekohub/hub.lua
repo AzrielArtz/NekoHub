@@ -175,15 +175,139 @@ local UiCfg = {
 }
 
 local ResizeState = {
-    active             = false,
-    startMouseX        = 0,
-    startMouseY        = 0,
-    startWinW          = 0,
-    startWinH          = 0,
-    pendingSize        = nil,
-    pendingCenter      = false,
-    needsInitialApply  = true,
+    active               = false,
+    startMouseX          = 0,
+    startMouseY          = 0,
+    startWinW            = 0,
+    startWinH            = 0,
+    lockedPosX           = 0,
+    lockedPosY           = 0,
+    curDragW             = 0,
+    curDragH             = 0,
+    pendingSize          = nil,
+    pendingCenter        = false,
+    needsInitialApply    = true,
+    lastWinX             = 0,
+    lastWinY             = 0,
+    lastWinW             = 0,
+    lastWinH             = 0,
+    lastFooterH          = 0,
+    lastDispW            = 1280,
+    lastDispH            = 720,
+    lastMinW             = 280,
+    lastMinH             = 260,
+    lastMaxW             = 1254,
+    lastMaxH             = 684,
+    winExpanded          = false,
+    prevMouseDown        = false,
+    pendingTouchStart    = false,
+    pendingTouchFrames   = 0,
+    lastFrameClk         = 0,
+    skipNativeSyncFrames = 2,
+    nativeDirty          = false,
+    sliderDraggingW      = false,
+    sliderDraggingH      = false,
+    sliderDirtyW         = false,
+    sliderDirtyH         = false,
+    panelWPctBuf         = imgui.new.int(55),
+    panelHPctBuf         = imgui.new.int(78),
 }
+
+local function getMousePosXY(io)
+    if imgui.GetMousePos then
+        local ok, mp = pcall(imgui.GetMousePos)
+        if ok and mp and mp.x and mp.y and mp.x > -1e6 and mp.y > -1e6 then
+            return mp.x, mp.y
+        end
+    end
+    if io and io.MousePos and io.MousePos.x and io.MousePos.y and io.MousePos.x > -1e6 and io.MousePos.y > -1e6 then
+        return io.MousePos.x, io.MousePos.y
+    end
+    return nil, nil
+end
+
+local function isLeftMouseDown(io)
+    local down = false
+    if imgui.IsMouseDown then
+        local ok, r = pcall(imgui.IsMouseDown, 0)
+        if ok and r == true then down = true end
+    end
+    if (not down) and io and io.MouseDown then
+        local ok, r = pcall(function() return io.MouseDown[0] end)
+        if ok and r == true then down = true end
+    end
+    return down
+end
+
+local function isLeftMouseClicked()
+    if imgui.IsMouseClicked then
+        local ok, r = pcall(imgui.IsMouseClicked, 0)
+        if ok and r == true then return true end
+    end
+    return false
+end
+
+local function getGripMetrics(touch, winW, winH, footerH)
+    local baseGrip = clamp(UiCfg.resizeIconSize[0], 18, 48) * AL_DPI_SCALE
+    local drawGrip = baseGrip
+    if winW and winW > 0 and winH and winH > 0 then
+        drawGrip = math.min(baseGrip, winW * 0.40, winH * 0.35)
+    end
+    local extraInW, extraInH, extraOut, minHitW, minHitH
+    if touch then
+        extraInW = 16 * AL_DPI_SCALE
+        extraInH = 8 * AL_DPI_SCALE
+        extraOut = 20 * AL_DPI_SCALE
+        minHitW  = 56 * AL_DPI_SCALE
+        minHitH  = 48 * AL_DPI_SCALE
+    elseif IS_ANDROID then
+        extraInW = 10 * AL_DPI_SCALE
+        extraInH = 6 * AL_DPI_SCALE
+        extraOut = 14 * AL_DPI_SCALE
+        minHitW  = 44 * AL_DPI_SCALE
+        minHitH  = 40 * AL_DPI_SCALE
+    else
+        extraInW = 4 * AL_DPI_SCALE
+        extraInH = 4 * AL_DPI_SCALE
+        extraOut = 6 * AL_DPI_SCALE
+        minHitW  = drawGrip
+        minHitH  = drawGrip
+    end
+    local hitInW = math.max(drawGrip + extraInW, minHitW)
+    local hitInH = math.max(drawGrip + extraInH, minHitH)
+    if footerH and footerH > 0 then
+        local padTop = (touch or IS_ANDROID) and (6 * AL_DPI_SCALE) or (2 * AL_DPI_SCALE)
+        local maxFooterHit = math.max(drawGrip + padTop, footerH + padTop)
+        if hitInH > maxFooterHit then hitInH = maxFooterHit end
+    end
+    if winW and winW > 0 then hitInW = math.min(hitInW, winW * 0.45) end
+    if winH and winH > 0 then hitInH = math.min(hitInH, winH * 0.38) end
+    return drawGrip, hitInW, hitInH, extraOut
+end
+
+local function isPointInGripRect(mx, my, winX, winY, winW, winH, hitInW, hitInH, extraOut)
+    if not (mx and my and winW and winH and winW > 0 and winH > 0) then return false end
+    local brX = winX + winW
+    local brY = winY + winH
+    return (mx >= (brX - hitInW)) and (mx <= (brX + extraOut))
+        and (my >= (brY - hitInH)) and (my <= (brY + extraOut))
+end
+
+local function resetResizeTransient()
+    ResizeState.active               = false
+    ResizeState.curDragW             = 0
+    ResizeState.curDragH             = 0
+    ResizeState.pendingTouchStart    = false
+    ResizeState.pendingTouchFrames   = 0
+    ResizeState.prevMouseDown        = false
+    ResizeState.winExpanded          = false
+    ResizeState.nativeDirty          = false
+    ResizeState.sliderDraggingW      = false
+    ResizeState.sliderDraggingH      = false
+    ResizeState.sliderDirtyW         = false
+    ResizeState.sliderDirtyH         = false
+    ResizeState.skipNativeSyncFrames = 2
+end
 
 local function getEffScale()
     return AL_DPI_SCALE * clamp(UiCfg.uiScale[0], 0.85, 1.60)
@@ -230,6 +354,9 @@ local function applyUiPreset(presetName)
         UiCfg.winHDp            = 600
     end
     ResizeState.pendingSize = { w = UiCfg.winWDp * AL_DPI_SCALE, h = UiCfg.winHDp * AL_DPI_SCALE }
+    ResizeState.lastWinW = 0
+    ResizeState.lastWinH = 0
+    resetResizeTransient()
 end
 
 local function resetPanelGeometry()
@@ -237,6 +364,9 @@ local function resetPanelGeometry()
     UiCfg.winHDp = DEFAULT_UI_CFG.winHDp
     ResizeState.pendingSize = { w = UiCfg.winWDp * AL_DPI_SCALE, h = UiCfg.winHDp * AL_DPI_SCALE }
     ResizeState.pendingCenter = true
+    ResizeState.lastWinW = 0
+    ResizeState.lastWinH = 0
+    resetResizeTransient()
 end
 
 local function drawSelectButton(label, selected, width, height)
@@ -1210,10 +1340,10 @@ function Config.load()
         UiCfg.resizeIconSize[0] = parseIntClamped(parsed.ui_resize_icon_size, DEFAULT_UI_CFG.resizeIconSize, 18, 48)
     end
     if parsed.ui_win_w_dp then
-        UiCfg.winWDp = parseIntClamped(parsed.ui_win_w_dp, DEFAULT_UI_CFG.winWDp, 260, 1200)
+        UiCfg.winWDp = parseIntClamped(parsed.ui_win_w_dp, DEFAULT_UI_CFG.winWDp, 100, 2000)
     end
     if parsed.ui_win_h_dp then
-        UiCfg.winHDp = parseIntClamped(parsed.ui_win_h_dp, DEFAULT_UI_CFG.winHDp, 240, 1000)
+        UiCfg.winHDp = parseIntClamped(parsed.ui_win_h_dp, DEFAULT_UI_CFG.winHDp, 80, 2000)
     end
     ResizeState.needsInitialApply = true
 
@@ -1437,7 +1567,7 @@ local function drawSettingTab()
     imgui.Spacing()
 
     -- ===== TAMPILAN, UKURAN UI, FONT, SCROLLBAR & SENTUH HP =====
-    local syUi = beginAutoCard("##card_uiscale", 290 * S)
+    local syUi = beginAutoCard("##card_uiscale", 405 * S)
     imgui.TextColored(imgui.ImVec4(1.0, 0.38, 0.68, 1.0), "TAMPILAN & SENTUH HP (MOBILE)")
     imgui.Separator()
 
@@ -1486,12 +1616,106 @@ local function drawSettingTab()
         Config.markDirty()
     end
 
+    -- Kontrol ukuran panel langsung (backup mudah & bebas jitter untuk layar sentuh Android)
+    local dwUI    = (ResizeState.lastDispW > 0) and ResizeState.lastDispW or 1280
+    local dhUI    = (ResizeState.lastDispH > 0) and ResizeState.lastDispH or 720
+    local wPctMin = clamp(math.ceil((ResizeState.lastMinW / dwUI) * 100), 15, 95)
+    local hPctMin = clamp(math.ceil((ResizeState.lastMinH / dhUI) * 100), 15, 90)
+    local curWpx  = (ResizeState.lastWinW > 0) and ResizeState.lastWinW or (UiCfg.winWDp * AL_DPI_SCALE)
+    local curHpx  = (ResizeState.lastWinH > 0) and ResizeState.lastWinH or (UiCfg.winHDp * AL_DPI_SCALE)
+
+    if (not ResizeState.sliderDraggingW) and (not ResizeState.sliderDirtyW) then
+        ResizeState.panelWPctBuf[0] = clamp(math.floor((curWpx / dwUI) * 100 + 0.5), wPctMin, 98)
+    end
+    if (not ResizeState.sliderDraggingH) and (not ResizeState.sliderDirtyH) then
+        ResizeState.panelHPctBuf[0] = clamp(math.floor((curHpx / dhUI) * 100 + 0.5), hPctMin, 95)
+    end
+
+    local previewWpx = math.floor((ResizeState.panelWPctBuf[0] / 100) * dwUI + 0.5)
+    imgui.Text(string.format("Lebar Panel: %d%% (~%d px)", ResizeState.panelWPctBuf[0], previewWpx))
+    imgui.SetNextItemWidth(-1)
+    if imgui.SliderInt("##ui_panel_wpct", ResizeState.panelWPctBuf, wPctMin, 98, "%d%%") then
+        ResizeState.sliderDirtyW = true
+    end
+    local actW = imgui.IsItemActive()
+    local endW = itemEditFinished() or (ResizeState.sliderDraggingW and (not actW))
+    ResizeState.sliderDraggingW = actW
+    if (endW or (not actW)) and ResizeState.sliderDirtyW then
+        local nw = clamp((ResizeState.panelWPctBuf[0] / 100) * dwUI, ResizeState.lastMinW, ResizeState.lastMaxW)
+        local kh = clamp(curHpx, ResizeState.lastMinH, ResizeState.lastMaxH)
+        UiCfg.winWDp = nw / AL_DPI_SCALE
+        ResizeState.pendingSize = { w = nw, h = kh }
+        ResizeState.skipNativeSyncFrames = 2
+        ResizeState.sliderDirtyW = false
+        Config.markDirty()
+    end
+
+    local previewHpx = math.floor((ResizeState.panelHPctBuf[0] / 100) * dhUI + 0.5)
+    imgui.Text(string.format("Tinggi Panel: %d%% (~%d px)", ResizeState.panelHPctBuf[0], previewHpx))
+    imgui.SetNextItemWidth(-1)
+    if imgui.SliderInt("##ui_panel_hpct", ResizeState.panelHPctBuf, hPctMin, 95, "%d%%") then
+        ResizeState.sliderDirtyH = true
+    end
+    local actH = imgui.IsItemActive()
+    local endH = itemEditFinished() or (ResizeState.sliderDraggingH and (not actH))
+    ResizeState.sliderDraggingH = actH
+    if (endH or (not actH)) and ResizeState.sliderDirtyH then
+        local nh = clamp((ResizeState.panelHPctBuf[0] / 100) * dhUI, ResizeState.lastMinH, ResizeState.lastMaxH)
+        local kw = clamp(curWpx, ResizeState.lastMinW, ResizeState.lastMaxW)
+        UiCfg.winHDp = nh / AL_DPI_SCALE
+        ResizeState.pendingSize = { w = kw, h = nh }
+        ResizeState.skipNativeSyncFrames = 2
+        ResizeState.sliderDirtyH = false
+        Config.markDirty()
+    end
+
+    local stBtnW = (imgui.GetContentRegionAvail().x - sp * 3) / 4
+    if imgui.Button("-5% L##ui_wm", imgui.ImVec2(stBtnW, getBtnHeight(32))) then
+        local pct = clamp(math.floor((curWpx / dwUI) * 100 + 0.5) - 5, wPctMin, 98)
+        local nw  = clamp((pct / 100) * dwUI, ResizeState.lastMinW, ResizeState.lastMaxW)
+        UiCfg.winWDp = nw / AL_DPI_SCALE
+        ResizeState.panelWPctBuf[0] = pct
+        ResizeState.pendingSize = { w = nw, h = clamp(curHpx, ResizeState.lastMinH, ResizeState.lastMaxH) }
+        ResizeState.skipNativeSyncFrames = 2
+        Config.markDirty()
+    end
+    imgui.SameLine()
+    if imgui.Button("+5% L##ui_wp", imgui.ImVec2(stBtnW, getBtnHeight(32))) then
+        local pct = clamp(math.floor((curWpx / dwUI) * 100 + 0.5) + 5, wPctMin, 98)
+        local nw  = clamp((pct / 100) * dwUI, ResizeState.lastMinW, ResizeState.lastMaxW)
+        UiCfg.winWDp = nw / AL_DPI_SCALE
+        ResizeState.panelWPctBuf[0] = pct
+        ResizeState.pendingSize = { w = nw, h = clamp(curHpx, ResizeState.lastMinH, ResizeState.lastMaxH) }
+        ResizeState.skipNativeSyncFrames = 2
+        Config.markDirty()
+    end
+    imgui.SameLine()
+    if imgui.Button("-5% T##ui_hm", imgui.ImVec2(stBtnW, getBtnHeight(32))) then
+        local pct = clamp(math.floor((curHpx / dhUI) * 100 + 0.5) - 5, hPctMin, 95)
+        local nh  = clamp((pct / 100) * dhUI, ResizeState.lastMinH, ResizeState.lastMaxH)
+        UiCfg.winHDp = nh / AL_DPI_SCALE
+        ResizeState.panelHPctBuf[0] = pct
+        ResizeState.pendingSize = { w = clamp(curWpx, ResizeState.lastMinW, ResizeState.lastMaxW), h = nh }
+        ResizeState.skipNativeSyncFrames = 2
+        Config.markDirty()
+    end
+    imgui.SameLine()
+    if imgui.Button("+5% T##ui_hp", imgui.ImVec2(stBtnW, getBtnHeight(32))) then
+        local pct = clamp(math.floor((curHpx / dhUI) * 100 + 0.5) + 5, hPctMin, 95)
+        local nh  = clamp((pct / 100) * dhUI, ResizeState.lastMinH, ResizeState.lastMaxH)
+        UiCfg.winHDp = nh / AL_DPI_SCALE
+        ResizeState.panelHPctBuf[0] = pct
+        ResizeState.pendingSize = { w = clamp(curWpx, ResizeState.lastMinW, ResizeState.lastMaxW), h = nh }
+        ResizeState.skipNativeSyncFrames = 2
+        Config.markDirty()
+    end
+
     imgui.Spacing()
     if imgui.Button("RESET UKURAN & POSISI PANEL##ui_reset_geo", imgui.ImVec2(-1, getBtnHeight(34))) then
         resetPanelGeometry()
         Config.markDirty()
     end
-    imgui.TextDisabled("Tip: Geser ikon garis miring di pojok kanan bawah untuk resize.")
+    imgui.TextDisabled("Tip: Tarik segitiga kanan bawah, slider % (lepas utk terapkan), atau tombol +/-5%.")
     endAutoCard("##card_uiscale", syUi)
     imgui.Spacing()
 
@@ -1718,31 +1942,152 @@ imgui.OnFrame(
         applyTouchScaledStyle(style, S, touch)
 
         -- Batas aman ukuran window sesuai layar perangkat
+        -- (di-cap terhadap % layar agar DPI tinggi HP 720p tetap punya ruang resize lega)
         local dispW = (io.DisplaySize and io.DisplaySize.x and io.DisplaySize.x > 0) and io.DisplaySize.x or 1280
         local dispH = (io.DisplaySize and io.DisplaySize.y and io.DisplaySize.y > 0) and io.DisplaySize.y or 720
-        local minW  = clamp(280 * AL_DPI_SCALE, 240, dispW * 0.90)
-        local minH  = clamp(260 * AL_DPI_SCALE, 220, dispH * 0.85)
+        local minW  = clamp(math.min(280 * AL_DPI_SCALE, dispW * 0.45), 220, dispW * 0.90)
+        local minH  = clamp(math.min(260 * AL_DPI_SCALE, dispH * 0.42), 200, dispH * 0.85)
         local maxW  = math.max(minW, dispW * 0.98)
         local maxH  = math.max(minH, dispH * 0.95)
+
+        ResizeState.lastDispW = dispW
+        ResizeState.lastDispH = dispH
+        ResizeState.lastMinW  = minW
+        ResizeState.lastMinH  = minH
+        ResizeState.lastMaxW  = maxW
+        ResizeState.lastMaxH  = maxH
 
         local curCfgW = clamp(UiCfg.winWDp * AL_DPI_SCALE, minW, maxW)
         local curCfgH = clamp(UiCfg.winHDp * AL_DPI_SCALE, minH, maxH)
 
+        -- Reset state transien jika panel sempat tertutup agar tidak memicu drag hantu
+        local nowFrameClk = os.clock()
+        if (ResizeState.lastFrameClk > 0) and ((nowFrameClk - ResizeState.lastFrameClk) > 0.25) then
+            ResizeState.active             = false
+            ResizeState.curDragW           = 0
+            ResizeState.curDragH           = 0
+            ResizeState.pendingTouchStart  = false
+            ResizeState.pendingTouchFrames = 0
+            ResizeState.prevMouseDown      = isLeftMouseDown(io)
+            ResizeState.winExpanded        = false
+            ResizeState.nativeDirty        = false
+            ResizeState.sliderDraggingW    = false
+            ResizeState.sliderDraggingH    = false
+        end
+        ResizeState.lastFrameClk = nowFrameClk
+
+        -- Hit-test sentuh/klik pojok kanan bawah SEBELUM imgui.Begin()
+        -- Penting untuk Android MonetLoader: tanpa hover sebelum tap, ImGui bisa langsung mengunci MovingWindow!
+        local mouseDown   = isLeftMouseDown(io)
+        local mx, my      = getMousePosXY(io)
+        local justPressed = (mouseDown and (not ResizeState.prevMouseDown)) or (mouseDown and isLeftMouseClicked())
+        local _, preHitInW, preHitInH, preExtraOut = getGripMetrics(touch, ResizeState.lastWinW, ResizeState.lastWinH, ResizeState.lastFooterH)
+
+        local canStartPre = (not ResizeState.active) and ResizeState.winExpanded
+            and (ResizeState.lastWinW > 0) and (ResizeState.lastWinH > 0)
+            and (not ResizeState.pendingSize) and (not ResizeState.needsInitialApply)
+
+        if canStartPre then
+            local tryCheck = false
+            if justPressed then
+                if mx and my then
+                    tryCheck = true
+                else
+                    -- Antisipasi MonetLoader update MousePos terlambat 1-3 frame setelah MouseDown
+                    ResizeState.pendingTouchStart  = true
+                    ResizeState.pendingTouchFrames = 3
+                end
+            elseif ResizeState.pendingTouchStart and mouseDown then
+                if mx and my then
+                    tryCheck = true
+                    ResizeState.pendingTouchStart = false
+                else
+                    ResizeState.pendingTouchFrames = ResizeState.pendingTouchFrames - 1
+                    if ResizeState.pendingTouchFrames <= 0 then
+                        ResizeState.pendingTouchStart = false
+                    end
+                end
+            elseif not mouseDown then
+                ResizeState.pendingTouchStart = false
+            end
+
+            if tryCheck and isPointInGripRect(mx, my, ResizeState.lastWinX, ResizeState.lastWinY, ResizeState.lastWinW, ResizeState.lastWinH, preHitInW, preHitInH, preExtraOut) then
+                ResizeState.active      = true
+                ResizeState.startMouseX = mx
+                ResizeState.startMouseY = my
+                ResizeState.startWinW   = ResizeState.lastWinW
+                ResizeState.startWinH   = ResizeState.lastWinH
+                ResizeState.lockedPosX  = ResizeState.lastWinX
+                ResizeState.lockedPosY  = ResizeState.lastWinY
+                ResizeState.curDragW    = ResizeState.lastWinW
+                ResizeState.curDragH    = ResizeState.lastWinH
+                ResizeState.nativeDirty = false
+            end
+        elseif not mouseDown then
+            ResizeState.pendingTouchStart = false
+        end
+
+        -- Update ukuran saat drag resize aktif SEBELUM imgui.Begin() (tidak bertabrakan dengan Move/Resize native)
+        if ResizeState.active then
+            if mouseDown then
+                local availRight  = math.max(minW, dispW - ResizeState.lockedPosX)
+                local availBottom = math.max(minH, dispH - ResizeState.lockedPosY)
+                local maxWHere    = clamp(math.max(ResizeState.startWinW, availRight), minW, maxW)
+                local maxHHere    = clamp(math.max(ResizeState.startWinH, availBottom), minH, maxH)
+                if mx and my then
+                    local nw = clamp(ResizeState.startWinW + (mx - ResizeState.startMouseX), minW, maxWHere)
+                    local nh = clamp(ResizeState.startWinH + (my - ResizeState.startMouseY), minH, maxHHere)
+                    ResizeState.curDragW = nw
+                    ResizeState.curDragH = nh
+                    UiCfg.winWDp = nw / AL_DPI_SCALE
+                    UiCfg.winHDp = nh / AL_DPI_SCALE
+                end
+                local applyW = clamp(ResizeState.curDragW > 0 and ResizeState.curDragW or curCfgW, minW, maxWHere)
+                local applyH = clamp(ResizeState.curDragH > 0 and ResizeState.curDragH or curCfgH, minH, maxHHere)
+                if not ResizeState.pendingCenter then
+                    imgui.SetNextWindowPos(imgui.ImVec2(ResizeState.lockedPosX, ResizeState.lockedPosY), imgui.Cond.Always)
+                end
+                imgui.SetNextWindowSize(imgui.ImVec2(applyW, applyH), imgui.Cond.Always)
+                ResizeState.pendingSize = nil
+                ResizeState.skipNativeSyncFrames = 2
+            else
+                if ResizeState.curDragW > 0 and ResizeState.curDragH > 0 then
+                    ResizeState.pendingSize = { w = ResizeState.curDragW, h = ResizeState.curDragH }
+                end
+                ResizeState.active = false
+                ResizeState.curDragW = 0
+                ResizeState.curDragH = 0
+                ResizeState.skipNativeSyncFrames = 2
+                Config.markDirty()
+            end
+        end
+
         if ResizeState.pendingCenter then
             imgui.SetNextWindowPos(imgui.ImVec2(dispW * 0.5, dispH * 0.5), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
             ResizeState.pendingCenter = false
+            ResizeState.skipNativeSyncFrames = 2
         end
 
-        if ResizeState.pendingSize then
-            local pw = clamp(ResizeState.pendingSize.w, minW, maxW)
-            local ph = clamp(ResizeState.pendingSize.h, minH, maxH)
-            imgui.SetNextWindowSize(imgui.ImVec2(pw, ph), imgui.Cond.Always)
-            ResizeState.pendingSize = nil
-        elseif ResizeState.needsInitialApply then
-            imgui.SetNextWindowSize(imgui.ImVec2(curCfgW, curCfgH), imgui.Cond.Always)
-            ResizeState.needsInitialApply = false
-        else
-            imgui.SetNextWindowSize(imgui.ImVec2(curCfgW, curCfgH), imgui.Cond.FirstUseEver)
+        if imgui.SetNextWindowSizeConstraints then
+            pcall(imgui.SetNextWindowSizeConstraints, imgui.ImVec2(minW, minH), imgui.ImVec2(maxW, maxH))
+        end
+
+        if not ResizeState.active then
+            if ResizeState.pendingSize then
+                local pw = clamp(ResizeState.pendingSize.w, minW, maxW)
+                local ph = clamp(ResizeState.pendingSize.h, minH, maxH)
+                imgui.SetNextWindowSize(imgui.ImVec2(pw, ph), imgui.Cond.Always)
+                ResizeState.pendingSize = nil
+                ResizeState.skipNativeSyncFrames = 2
+            elseif ResizeState.needsInitialApply then
+                local initH = math.min(curCfgH, dispH * (IS_ANDROID and 0.82 or 0.90))
+                imgui.SetNextWindowSize(imgui.ImVec2(curCfgW, initH), imgui.Cond.Always)
+                imgui.SetNextWindowPos(imgui.ImVec2(dispW * 0.5, dispH * 0.5), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
+                ResizeState.needsInitialApply = false
+                ResizeState.skipNativeSyncFrames = 2
+            else
+                imgui.SetNextWindowSize(imgui.ImVec2(curCfgW, curCfgH), imgui.Cond.FirstUseEver)
+            end
         end
 
         -- 19 PushStyleColor <-> PopStyleColor(19)
@@ -1766,11 +2111,15 @@ imgui.OnFrame(
         imgui.PushStyleColor(imgui.Col.ResizeGripActive, imgui.ImVec4(1.0, 0.65, 0.88, 1.0))
         imgui.PushStyleColor(imgui.Col.CheckMark, imgui.ImVec4(1.0, 0.45, 0.74, 1.0))
 
+        local wfNoMove   = (ResizeState.active and imgui.WindowFlags and imgui.WindowFlags.NoMove) or 0
+        local wfNoResize = ((ResizeState.active or touch) and imgui.WindowFlags and imgui.WindowFlags.NoResize) or 0
         local winFlags = (imgui.WindowFlags and imgui.WindowFlags.NoScrollbar or 0)
             + (imgui.WindowFlags and imgui.WindowFlags.NoScrollWithMouse or 0)
-            + (imgui.WindowFlags and imgui.WindowFlags.NoResize or 0)
+            + wfNoMove
+            + wfNoResize
 
-        imgui.Begin("NEKOHUB BETA BY AzrielSulvi", show, winFlags)
+        local expanded = imgui.Begin("NEKOHUB BETA BY AzrielSulvi", show, winFlags)
+        if expanded then
 
         -- Status bar ringkas
         local fOn = Fish and Fish.enabled or false
@@ -1820,10 +2169,12 @@ imgui.OnFrame(
         imgui.Separator()
 
         -- Area konten utama scrollable (scrollbar besar sesuai Slider)
-        local gripSz = clamp(UiCfg.resizeIconSize[0], 18, 48) * AL_DPI_SCALE
+        local winSzNow = imgui.GetWindowSize()
+        local gripSz = getGripMetrics(touch, winSzNow.x, winSzNow.y, 0)
         local footerTextH = (imgui.GetTextLineHeightWithSpacing() * 2) + style.ItemSpacing.y
         local footerH = math.max(footerTextH + (6 * AL_DPI_SCALE), gripSz * 0.90)
-        local scrollH = math.max(60 * AL_DPI_SCALE, imgui.GetContentRegionAvail().y - footerH - style.ItemSpacing.y)
+        ResizeState.lastFooterH = footerH
+        local scrollH = math.max(36, imgui.GetContentRegionAvail().y - footerH - style.ItemSpacing.y)
 
         imgui.BeginChild("##hub_content_scroll", imgui.ImVec2(-1, scrollH), false)
         if lastActivePage ~= activePage then
@@ -1848,7 +2199,7 @@ imgui.OnFrame(
 
         -- Footer (beri ruang aman di kanan agar tidak bertabrakan dengan ikon resize)
         imgui.Separator()
-        local wrapX = imgui.GetCursorPosX() + math.max(120 * AL_DPI_SCALE, imgui.GetContentRegionAvail().x - gripSz - (6 * AL_DPI_SCALE))
+        local wrapX = imgui.GetCursorPosX() + math.max(60, imgui.GetContentRegionAvail().x - gripSz - (6 * AL_DPI_SCALE))
         if imgui.PushTextWrapPos then imgui.PushTextWrapPos(wrapX) end
         imgui.TextColored(imgui.ImVec4(1.0, 0.38, 0.68, 1.0), "NEKOHUB MODULAR BETA - BY AzrielSulvi")
         imgui.TextDisabled(formatVer(HUB_VERSION) .. " | fish + sweep + pilot + mech + setting")
@@ -1857,53 +2208,77 @@ imgui.OnFrame(
         -- Ikon & area sentuh resize besar di pojok kanan bawah
         local winPos = imgui.GetWindowPos()
         local winSz  = imgui.GetWindowSize()
-        imgui.SetCursorPos(imgui.ImVec2(math.max(0, winSz.x - gripSz), math.max(0, winSz.y - gripSz)))
-        imgui.InvisibleButton("##nh_resize_grip", imgui.ImVec2(gripSz, gripSz))
+        local drawGripSz = getGripMetrics(touch, winSz.x, winSz.y, footerH)
+        local padOff = math.max(2 * AL_DPI_SCALE, 2)
+        local btnSz  = math.min(drawGripSz + padOff, winSz.x * 0.45, winSz.y * 0.35)
+        imgui.SetCursorPos(imgui.ImVec2(math.max(0, winSz.x - btnSz - padOff), math.max(0, winSz.y - btnSz - padOff)))
+        imgui.InvisibleButton("##nh_resize_grip", imgui.ImVec2(btnSz, btnSz))
         local gripHover  = imgui.IsItemHovered()
         local gripActive = imgui.IsItemActive()
 
-        if imgui.IsItemActivated() then
+        -- Fallback aktivasi jika input device / build ImGui mengaktifkan item di dalam Begin()
+        local fallbackAct = (imgui.IsItemActivated and imgui.IsItemActivated())
+            or (gripHover and isLeftMouseClicked())
+        if (not ResizeState.active) and fallbackAct and mx and my then
             ResizeState.active      = true
-            ResizeState.startMouseX = io.MousePos.x
-            ResizeState.startMouseY = io.MousePos.y
+            ResizeState.startMouseX = mx
+            ResizeState.startMouseY = my
             ResizeState.startWinW   = winSz.x
             ResizeState.startWinH   = winSz.y
+            ResizeState.lockedPosX  = winPos.x
+            ResizeState.lockedPosY  = winPos.y
+            ResizeState.curDragW    = winSz.x
+            ResizeState.curDragH    = winSz.y
+            ResizeState.nativeDirty = false
         end
-        if ResizeState.active then
-            if gripActive then
-                local nw = clamp(ResizeState.startWinW + (io.MousePos.x - ResizeState.startMouseX), minW, maxW)
-                local nh = clamp(ResizeState.startWinH + (io.MousePos.y - ResizeState.startMouseY), minH, maxH)
-                UiCfg.winWDp = nw / AL_DPI_SCALE
-                UiCfg.winHDp = nh / AL_DPI_SCALE
-                ResizeState.pendingSize = { w = nw, h = nh }
-            else
-                ResizeState.active = false
-                Config.markDirty()
+
+        -- Sinkronkan ukuran jika user resize dari tepi/sudut native ImGui (di PC / mode non-touch)
+        if not ResizeState.active then
+            if ResizeState.skipNativeSyncFrames > 0 then
+                ResizeState.skipNativeSyncFrames = ResizeState.skipNativeSyncFrames - 1
+            elseif (not touch) and ResizeState.lastWinW > 0 and ResizeState.lastWinH > 0 then
+                local dw = math.abs(winSz.x - ResizeState.lastWinW)
+                local dh = math.abs(winSz.y - ResizeState.lastWinH)
+                if dw >= 1 or dh >= 1 then
+                    UiCfg.winWDp = clamp(winSz.x / AL_DPI_SCALE, 100, 2000)
+                    UiCfg.winHDp = clamp(winSz.y / AL_DPI_SCALE, 80, 2000)
+                    ResizeState.nativeDirty = true
+                elseif ResizeState.nativeDirty and (not mouseDown) then
+                    ResizeState.nativeDirty = false
+                    Config.markDirty()
+                end
             end
         end
+
+        ResizeState.lastWinX    = winPos.x
+        ResizeState.lastWinY    = winPos.y
+        ResizeState.lastWinW    = winSz.x
+        ResizeState.lastWinH    = winSz.y
+        ResizeState.winExpanded = true
 
         local dl = imgui.GetWindowDrawList()
         if dl and imgui.ColorConvertFloat4ToU32 then
             local brX = winPos.x + winSz.x
             local brY = winPos.y + winSz.y
-            local pad = clamp(math.max(2.5 * AL_DPI_SCALE, style.WindowRounding * 0.28), 2, gripSz * 0.14)
-            local bgCol = (gripActive and imgui.ImVec4(1.0, 0.35, 0.65, 0.36))
-                or (gripHover and imgui.ImVec4(1.0, 0.35, 0.65, 0.24))
-                or imgui.ImVec4(1.0, 0.30, 0.60, 0.12)
-            local lnCol = (gripActive and imgui.ImVec4(1.0, 0.72, 0.88, 1.0))
-                or (gripHover and imgui.ImVec4(1.0, 0.50, 0.78, 1.0))
-                or imgui.ImVec4(1.0, 0.38, 0.68, 0.92)
+            local pad = clamp(math.max(2.5 * AL_DPI_SCALE, style.WindowRounding * 0.28), 2, drawGripSz * 0.14)
+            local hi  = gripActive or ResizeState.active
+            local bgCol = (hi and imgui.ImVec4(1.0, 0.35, 0.65, 0.42))
+                or (gripHover and imgui.ImVec4(1.0, 0.35, 0.65, 0.26))
+                or imgui.ImVec4(1.0, 0.30, 0.60, 0.16)
+            local lnCol = (hi and imgui.ImVec4(1.0, 0.78, 0.92, 1.0))
+                or (gripHover and imgui.ImVec4(1.0, 0.52, 0.80, 1.0))
+                or imgui.ImVec4(1.0, 0.40, 0.70, 0.95)
             local bgU32 = imgui.ColorConvertFloat4ToU32(bgCol)
             local lnU32 = imgui.ColorConvertFloat4ToU32(lnCol)
             dl:AddTriangleFilled(
-                imgui.ImVec2(brX - gripSz, brY - pad),
-                imgui.ImVec2(brX - pad, brY - gripSz),
+                imgui.ImVec2(brX - drawGripSz, brY - pad),
+                imgui.ImVec2(brX - pad, brY - drawGripSz),
                 imgui.ImVec2(brX - pad, brY - pad),
                 bgU32
             )
-            local thick = math.max(1.8, (touch and 2.6 or 2.0) * AL_DPI_SCALE)
+            local thick = math.max(1.8, (touch and 2.8 or 2.0) * AL_DPI_SCALE)
             for i = 1, 3 do
-                local off = gripSz * (i / 3.4)
+                local off = drawGripSz * (i / 3.4)
                 dl:AddLine(
                     imgui.ImVec2(brX - off, brY - pad),
                     imgui.ImVec2(brX - pad, brY - off),
@@ -1913,6 +2288,20 @@ imgui.OnFrame(
             end
         end
 
+        else
+            ResizeState.winExpanded = false
+            if ResizeState.active and (not mouseDown) then
+                if ResizeState.curDragW > 0 and ResizeState.curDragH > 0 then
+                    ResizeState.pendingSize = { w = ResizeState.curDragW, h = ResizeState.curDragH }
+                end
+                ResizeState.active = false
+                ResizeState.curDragW = 0
+                ResizeState.curDragH = 0
+                ResizeState.skipNativeSyncFrames = 2
+                Config.markDirty()
+            end
+        end
+        ResizeState.prevMouseDown = mouseDown
         imgui.End()
         imgui.PopStyleColor(19)
 
