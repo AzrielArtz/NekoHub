@@ -1644,7 +1644,6 @@ local function drawHomeTab()
 
     imgui.Dummy(imgui.ImVec2(1, gap * 0.5))
 
-    -- Kartu ringkas Anti-AFK mengisi penuh bagian bawah
     imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
     imgui.BeginChild("##card_home_afk", imgui.ImVec2(-1, afkH), true, imgui.WindowFlags.NoScrollbar)
     imgui.TextColored(COL.text, "ANTI-AFK")
@@ -2005,14 +2004,15 @@ function sampev.onDisableRaceCheckpoint()
 end
 
 -- ============================================================
--- FLOATING LOGO (NATIVE IMGUI DRAG - MULUS DI ANDROID & PC)
--- Tanpa NoMove agar mimgui sendiri yang memindahkan window saat diseret
+-- FLOATING LOGO (NATIVE IMGUI DRAG - ANTI BALIK POJOK KIRI ATAS)
 -- ============================================================
 imgui.OnFrame(
     function() return minimized[0] and not show[0] end,
     function()
         local io = imgui.GetIO()
         local dispW, dispH = io.DisplaySize.x, io.DisplaySize.y
+        if dispW <= 0 or dispH <= 0 then return end
+
         local btnSize = clamp(Logo.size[0], 44, 96) * AL_DPI_SCALE
         local winSize = btnSize
         local cornerR = btnSize * 0.25
@@ -2021,11 +2021,15 @@ imgui.OnFrame(
         local maxX = math.max(0, dispW - winSize)
         local maxY = math.max(0, dispH - winSize)
 
-        -- Set posisi awal SEKALI saja (tidak pakai Cond.Always agar native drag jalan!)
+        -- Set posisi awal SEKALI saat dispW/dispH sudah valid (bukan 0)
         if not floatState.initDone then
-            local initX = floatState.savedX or clamp(dispW * 0.20, 160 * AL_DPI_SCALE, maxX)
-            local initY = floatState.savedY or clamp(dispH * 0.28, 120 * AL_DPI_SCALE, maxY)
-            imgui.SetNextWindowPos(imgui.ImVec2(clamp(initX, 0, maxX), clamp(initY, 0, maxY)), imgui.Cond.Always)
+            local initX = (floatState.savedX and floatState.savedX > 0) and floatState.savedX or clamp(dispW * 0.22, 160 * AL_DPI_SCALE, maxX)
+            local initY = (floatState.savedY and floatState.savedY > 0) and floatState.savedY or clamp(dispH * 0.30, 120 * AL_DPI_SCALE, maxY)
+            initX = clamp(initX, 0, maxX)
+            initY = clamp(initY, 0, maxY)
+            imgui.SetNextWindowPos(imgui.ImVec2(initX, initY), imgui.Cond.Always)
+            floatState.savedX = initX
+            floatState.savedY = initY
             floatState.initDone = true
         end
         imgui.SetNextWindowSize(imgui.ImVec2(winSize, winSize), imgui.Cond.Always)
@@ -2052,7 +2056,6 @@ imgui.OnFrame(
         local activeCount = countActiveModules()
         local dl = imgui.GetWindowDrawList()
 
-        -- Gambar logo langsung ke drawlist (tidak pakai imgui.Button yang memblokir drag window)
         if logoTex then
             Logo.drawTexture(logoTex, wp.x, wp.y, btnSize, btnSize, cornerR)
         elseif dl and dl.AddRectFilled then
@@ -2072,7 +2075,6 @@ imgui.OnFrame(
             end)
         end
 
-        -- Titik hijau indikator aktif
         if activeCount > 0 and dl and dl.AddCircleFilled then
             local cx = wp.x + btnSize - 7 * AL_DPI_SCALE
             local cy = wp.y + 7 * AL_DPI_SCALE
@@ -2083,29 +2085,34 @@ imgui.OnFrame(
             end)
         end
 
-        -- Deteksi TAP untuk membuka panel (dibedakan dari DRAG)
-        local hovered = imgui.IsWindowHovered()
-        if hovered and imgui.IsMouseClicked(0) then
-            floatState.pressX = wp.x
-            floatState.pressY = wp.y
+        -- Simpan posisi setiap kali window berpindah (tidak bergantung IsMouseReleased saat hovered)
+        local clampedX = clamp(wp.x, 0, maxX)
+        local clampedY = clamp(wp.y, 0, maxY)
+        if math.abs(clampedX - (floatState.savedX or 0)) > 1 or math.abs(clampedY - (floatState.savedY or 0)) > 1 then
+            floatState.savedX = clampedX
+            floatState.savedY = clampedY
+            Config.markDirty()
         end
-        if hovered and imgui.IsMouseReleased(0) then
-            local movedDist = math.abs(wp.x - floatState.pressX) + math.abs(wp.y - floatState.pressY)
-            if movedDist < (10 * AL_DPI_SCALE) then
-                minimized[0] = false
-                show[0] = true
-            else
-                floatState.savedX = clamp(wp.x, 0, maxX)
-                floatState.savedY = clamp(wp.y, 0, maxY)
-                Config.markDirty()
+
+        if clampedX ~= wp.x or clampedY ~= wp.y then
+            if imgui.SetWindowPosVec2 then
+                imgui.SetWindowPosVec2(imgui.ImVec2(clampedX, clampedY))
+            elseif imgui.SetWindowPos then
+                imgui.SetWindowPos(imgui.ImVec2(clampedX, clampedY))
             end
         end
 
-        -- Simpan posisi jika window digeser keluar batas layar
-        local clampedX = clamp(wp.x, 0, maxX)
-        local clampedY = clamp(wp.y, 0, maxY)
-        if clampedX ~= wp.x or clampedY ~= wp.y then
-            imgui.SetWindowPosVec2(imgui.ImVec2(clampedX, clampedY))
+        local hovered = imgui.IsWindowHovered()
+        if hovered and imgui.IsMouseClicked(0) then
+            floatState.pressX = clampedX
+            floatState.pressY = clampedY
+        end
+        if hovered and imgui.IsMouseReleased(0) then
+            local movedDist = math.abs(clampedX - floatState.pressX) + math.abs(clampedY - floatState.pressY)
+            if movedDist < (10 * AL_DPI_SCALE) then
+                minimized[0] = false
+                show[0] = true
+            end
         end
 
         imgui.End()
@@ -2115,7 +2122,7 @@ imgui.OnFrame(
 )
 
 -- ============================================================
--- UI PANEL UTAMA (MONOCHROME + SIDEBAR + RESPONSIVE ANDROID FIT)
+-- UI PANEL UTAMA (MONOCHROME + SIDEBAR + RESIZE BEBAS)
 -- ============================================================
 imgui.OnFrame(
     function() return show[0] end,
@@ -2124,13 +2131,21 @@ imgui.OnFrame(
         hubWantTextInput = io.WantTextInput and true or false
 
         local dispW, dispH = io.DisplaySize.x, io.DisplaySize.y
-        if IS_ANDROID and dispW > 0 and dispH > 0 then
-            local targetW = clamp(dispW * 0.62, 520 * AL_DPI_SCALE, dispW - 36 * AL_DPI_SCALE)
-            local targetH = clamp(dispH * 0.60, 360 * AL_DPI_SCALE, dispH - 40 * AL_DPI_SCALE)
-            imgui.SetNextWindowSize(imgui.ImVec2(targetW, targetH), imgui.Cond.Always)
-            imgui.SetNextWindowPos(imgui.ImVec2((dispW - targetW) * 0.5, (dispH - targetH) * 0.5), imgui.Cond.FirstUseEver)
-        else
-            imgui.SetNextWindowSize(imgui.ImVec2(560 * AL_DPI_SCALE, 405 * AL_DPI_SCALE), imgui.Cond.FirstUseEver)
+        if dispW > 0 and dispH > 0 then
+            if imgui.SetNextWindowSizeConstraints then
+                imgui.SetNextWindowSizeConstraints(
+                    imgui.ImVec2(420 * AL_DPI_SCALE, 280 * AL_DPI_SCALE),
+                    imgui.ImVec2(dispW - 12 * AL_DPI_SCALE, dispH - 12 * AL_DPI_SCALE)
+                )
+            end
+            if IS_ANDROID then
+                local initW = clamp(dispW * 0.62, 500 * AL_DPI_SCALE, dispW - 36 * AL_DPI_SCALE)
+                local initH = clamp(dispH * 0.56, 330 * AL_DPI_SCALE, dispH - 40 * AL_DPI_SCALE)
+                imgui.SetNextWindowSize(imgui.ImVec2(initW, initH), imgui.Cond.Once)
+                imgui.SetNextWindowPos(imgui.ImVec2((dispW - initW) * 0.5, (dispH - initH) * 0.5), imgui.Cond.Once)
+            else
+                imgui.SetNextWindowSize(imgui.ImVec2(560 * AL_DPI_SCALE, 405 * AL_DPI_SCALE), imgui.Cond.FirstUseEver)
+            end
         end
 
         local varCount = 0
