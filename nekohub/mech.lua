@@ -1,1709 +1,2389 @@
--- nekohub/mech.lua
--- Modul 4: Mechanic Helper (Remake Native NekoHub - Universal PC & Android)
-return function(ctx)
-    local imgui = ctx.imgui
-    local ffi = ctx.ffi
-    local AL_DPI_SCALE = ctx.dpi or 1.0
-    local stripColors, trim, clamp, shortText = ctx.stripColors, ctx.trim, ctx.clamp, ctx.shortText
-    local parseBoolStr = ctx.parseBoolStr
-    local itemEditFinished, drawSelectButton = ctx.itemEditFinished, ctx.drawSelectButton
-    local Config = ctx.Config
-    local modDir = ctx.modDir or "nekohub/"
-    if modDir:sub(-1) ~= "/" and modDir:sub(-1) ~= "\\" then modDir = modDir .. "/" end
+-- nekohub/hub.lua
+-- Core Hub: shared helpers, Config, Hotkey PC, Multi-Custom Logo (PNG/JPG/JPEG),
+-- UI frame (Monochrome Minimalist + Sidebar + Responsive Android + Floating Logo sudut halus),
+-- samp.events, module loader, auto-updater, anti-afk (auto /afk), main loop.
+local loaderEnv = ... or {}
 
-    local DATA_DIR = modDir .. "mech_data/"
-    local AUTORP_DIR = DATA_DIR .. "autorp/"
-    local AUTORP_INDEX = AUTORP_DIR .. "_index.txt"
-    local LOG_FILE = DATA_DIR .. "mech_logs.txt"
-    local RES_WHEELS_DIR = modDir .. "resource/wheels/"
-    local RES_PJ_DIR = modDir .. "resource/paintjobs/"
+local imgui  = require "mimgui"
+local sampev = require "samp.events"
+local ffi    = require "ffi"
 
-    -- ============================================================
-    -- HELPER FILE & DIREKTORI LINTAS PLATFORM (PC + ANDROID)
-    -- ============================================================
-    local function normDirNoSlash(p)
-        return tostring(p or ""):gsub("\\", "/"):gsub("/+$", "")
+local CUSTOM_COMMANDS = {
+    HUB_MAIN   = "hub",
+    HUB_ALT    = "lphub",
+    HUB_FISH   = "afish",
+    HUB_SWEEP  = "asweep",
+    HUB_PILOT  = "apilot",
+    HUB_MECH   = "amech",
+    FISH_START = "/fish",
+    FISH_LIST  = "/myfish",
+}
+
+local CONFIG_FILE_NAME = "lunar_pride_hub.cfg"
+local AL_DPI_SCALE = tonumber(MONET_DPI_SCALE) or 1.0
+if AL_DPI_SCALE <= 0 then AL_DPI_SCALE = 1.0 end
+
+local IS_ANDROID = (MONET_DPI_SCALE ~= nil) or (package.config and package.config:sub(1, 1) == "/")
+local CAN_USE_HOTKEY = (not IS_ANDROID) and (type(isKeyDown) == "function")
+
+local function stripColors(s)
+    return tostring(s or ""):gsub("{%x%x%x%x%x%x}", "")
+end
+
+local function stripGtaTags(s)
+    s = tostring(s or "")
+    s = s:gsub("{%x%x%x%x%x%x}", "")
+    s = s:gsub("~.-~", "")
+    return s
+end
+
+local function trim(s)
+    return tostring(s or ""):match("^%s*(.-)%s*$")
+end
+
+local function clamp(v, lo, hi)
+    if v < lo then return lo end
+    if v > hi then return hi end
+    return v
+end
+
+local function shortText(s, maxLen)
+    s = tostring(s or ""):gsub("[\r\n]", " ")
+    if #s > maxLen then return s:sub(1, maxLen - 3) .. "..." end
+    return s
+end
+
+local function normalizeChatCmd(cmd)
+    local s = trim(cmd):gsub("[\r\n]", ""):gsub("^/+", "")
+    s = s:match("^(%S+)") or ""
+    if s == "" then return nil end
+    return s
+end
+
+local function normalizeServerCmd(cmd, fallback)
+    local s = trim(cmd):gsub("[\r\n]", "")
+    if s == "" then s = trim(fallback or "") end
+    if s == "" then return "" end
+    if s:sub(1, 1) ~= "/" then s = "/" .. s end
+    return s
+end
+
+local function parseBoolStr(val, defaultVal)
+    local s = trim(val):lower()
+    if s == "true" or s == "1" then return true end
+    if s == "false" or s == "0" then return false end
+    return defaultVal
+end
+
+local function parseIntClamped(val, defaultVal, lo, hi)
+    local n = tonumber(trim(val))
+    if not n then return defaultVal end
+    return clamp(math.floor(n + 0.5), lo, hi)
+end
+
+local function resolveWorkFilePath(fileName)
+    local dir = loaderEnv.baseDir or ""
+    if dir == "" and getWorkingDirectory then
+        local ok, d = pcall(getWorkingDirectory)
+        if ok and type(d) == "string" and d ~= "" then dir = d end
     end
-
-    local function ensureDir(path)
-        local clean = normDirNoSlash(path)
-        if clean == "" then return end
-        if type(createDirectory) == "function" then
-            local ok = pcall(createDirectory, clean)
-            if ok then return end
-        end
-        -- Fallback jika createDirectory tidak tersedia
-        if package.config and package.config:sub(1, 1) == "\\" then
-            pcall(os.execute, 'mkdir "' .. clean:gsub("/", "\\") .. '" >nul 2>nul')
-        else
-            pcall(os.execute, 'mkdir -p "' .. clean .. '" 2>/dev/null')
-        end
+    if dir ~= "" then
+        if dir:sub(-1) ~= "/" and dir:sub(-1) ~= "\\" then dir = dir .. "/" end
+        return dir .. fileName
     end
+    return fileName
+end
 
-    local function fileExists(path)
-        local f = io.open(path, "rb")
-        if f then f:close(); return true end
-        return false
+local function ensureDir(path)
+    local clean = tostring(path or ""):gsub("\\", "/"):gsub("/+$", "")
+    if clean == "" then return end
+    if type(createDirectory) == "function" then
+        local ok = pcall(createDirectory, clean)
+        if ok then return end
     end
-
-    local function sanitizeFileName(name)
-        local s = trim(tostring(name or "")):gsub('[%/%\\:%*%?%"%<%>%|]', "")
-        s = s:gsub("[%r%n]", "")
-        if s == "" then s = "rp_sequence" end
-        return s
+    if package.config and package.config:sub(1, 1) == "\\" then
+        pcall(os.execute, 'mkdir "' .. clean:gsub("/", "\\") .. '" >nul 2>nul')
+    else
+        pcall(os.execute, 'mkdir -p "' .. clean .. '" 2>/dev/null')
     end
+end
 
-    local function fmtNum(n)
-        local v = tonumber(n) or 0
-        if math.abs(v - math.floor(v + 0.5)) < 0.0001 then
-            return tostring(math.floor(v + 0.5))
-        end
-        local s = string.format("%.2f", v)
-        s = s:gsub("0+$", ""):gsub("%.$", "")
-        return s
+local function ensureParentDir(filePath)
+    local parent = tostring(filePath or ""):gsub("\\", "/"):match("^(.*)/[^/]+$")
+    if parent and parent ~= "" then
+        ensureDir(parent)
     end
+end
 
-    local function botNotify(msg, color)
-        if sampAddChatMessage then
-            pcall(sampAddChatMessage, tostring(msg), color or 0x4DA6FF)
-        end
-    end
+local function fileExistsBinary(path)
+    local f = io.open(path, "rb")
+    if f then f:close(); return true end
+    return false
+end
 
-    -- ============================================================
-    -- DATA KENDARAAN, VELG, & PAINTJOB
-    -- ============================================================
-    local VEHICLE_NAMES = {
-        [400] = "Landstalker", [401] = "Bravura", [402] = "Buffalo", [403] = "Linerunner", [404] = "Perennial",
-        [405] = "Sentinel", [406] = "Dumper", [407] = "Firetruck", [408] = "Trashmaster", [409] = "Stretch",
-        [410] = "Manana", [411] = "Infernus", [412] = "Voodoo", [413] = "Pony", [414] = "Mule",
-        [415] = "Cheetah", [416] = "Ambulance", [417] = "Leviathan", [418] = "Moonbeam", [419] = "Esperanto",
-        [420] = "Taxi", [421] = "Washington", [422] = "Bobcat", [423] = "Mr Whoopee", [424] = "BF Injection",
-        [425] = "Hunter", [426] = "Premier", [427] = "Enforcer", [428] = "Securicar", [429] = "Banshee",
-        [430] = "Predator", [431] = "Bus", [432] = "Rhino", [433] = "Barracks", [434] = "Hotknife",
-        [435] = "Article Trailer", [436] = "Previon", [437] = "Coach", [438] = "Cabbie", [439] = "Stallion",
-        [440] = "Rumpo", [441] = "RC Bandito", [442] = "Romero", [443] = "Packer", [444] = "Monster",
-        [445] = "Admiral", [446] = "Squalo", [447] = "Seasparrow", [448] = "Pizzaboy", [449] = "Tram",
-        [450] = "Article Trailer 2", [451] = "Turismo", [452] = "Speeder", [453] = "Reefer", [454] = "Tropic",
-        [455] = "Flatbed", [456] = "Yankee", [457] = "Caddy", [458] = "Solair", [459] = "Topfun Van",
-        [460] = "Skimmer", [461] = "PCJ-600", [462] = "Faggio", [463] = "Freeway", [464] = "RC Baron",
-        [465] = "RC Raider", [466] = "Glendale", [467] = "Oceanic", [468] = "Sanchez", [469] = "Sparrow",
-        [470] = "Patriot", [471] = "Quad", [472] = "Coastguard", [473] = "Dinghy", [474] = "Hermes",
-        [475] = "Sabre", [476] = "Rustler", [477] = "ZR-350", [478] = "Walton", [479] = "Regina",
-        [480] = "Comet", [481] = "BMX", [482] = "Burrito", [483] = "Camper", [484] = "Marquis",
-        [485] = "Baggage", [486] = "Dozer", [487] = "Maverick", [488] = "SAN Maverick", [489] = "Rancher",
-        [490] = "FBI Rancher", [491] = "Virgo", [492] = "Greenwood", [493] = "Jetmax", [494] = "Hotring",
-        [495] = "Sandking", [496] = "Blistac", [497] = "Police Maverick", [498] = "Boxville", [499] = "Benson",
-        [500] = "Mesa", [501] = "RC Goblin", [502] = "Hotring A", [503] = "Hotring B", [504] = "Bloodring Banger",
-        [505] = "Rancher", [506] = "Super GT", [507] = "Elegant", [508] = "Journey", [509] = "Bike",
-        [510] = "Mountain Bike", [511] = "Beagle", [512] = "Cropduster", [513] = "Stunt", [514] = "Tanker",
-        [515] = "Roadtrain", [516] = "Nebula", [517] = "Majestic", [518] = "Buccaneer", [519] = "Shamal",
-        [520] = "Hydra", [521] = "FCR-900", [522] = "NRG-500", [523] = "HPV1000", [524] = "Cement Truck",
-        [525] = "Tow Truck", [526] = "Fortune", [527] = "Cadrona", [528] = "FBI Truck", [529] = "Willard",
-        [530] = "Forklift", [531] = "Tractor", [532] = "Combine", [533] = "Feltzer", [534] = "Remington",
-        [535] = "Slamvan", [536] = "Blade", [537] = "Freight", [538] = "Streak", [539] = "Vortex",
-        [540] = "Vincent", [541] = "Bullet", [542] = "Clover", [543] = "Sadler", [544] = "Firetruck LA",
-        [545] = "Hustler", [546] = "Intruder", [547] = "Primo", [548] = "Cargobob", [549] = "Tampa",
-        [550] = "Sunrise", [551] = "Merit", [552] = "Utility", [553] = "Nevada", [554] = "Yosemite",
-        [555] = "Windsor", [556] = "Monster A", [557] = "Monster B", [558] = "Uranus", [559] = "Jester",
-        [560] = "Sultan", [561] = "Stratum", [562] = "Elegy", [563] = "Raindance", [564] = "RC Tiger",
-        [565] = "Flash", [566] = "Taho", [567] = "Savanna", [568] = "Bandito", [569] = "Freight Flat",
-        [570] = "Streak Trailer", [571] = "Kart", [572] = "Mower", [573] = "Duneride", [574] = "Sweeper",
-        [575] = "Broadway", [576] = "Tornado", [577] = "AT-400", [578] = "DFT-30", [579] = "Huntley",
-        [580] = "Stafford", [581] = "BF-400", [582] = "Newsvan", [583] = "Tug", [584] = "Trailer 3",
-        [585] = "Emperor", [586] = "Wayfarer", [587] = "Euros", [588] = "Hotdog", [589] = "Club",
-        [590] = "Freight Box", [591] = "Article Trailer 3", [592] = "Andromada", [593] = "Dodo", [594] = "RC Cam",
-        [595] = "Launch", [596] = "Police Car (LSPD)", [597] = "Police Car (SFPD)", [598] = "Police Car (LVPD)", [599] = "Police Ranger",
-        [600] = "Picador", [601] = "S.W.A.T. Van", [602] = "Alpha", [603] = "Phoenix", [604] = "Glendale",
-        [605] = "Sadler", [606] = "Luggage Trailer A", [607] = "Luggage Trailer B", [608] = "Stairs Trailer", [609] = "Boxville",
-        [610] = "Farm Plow", [611] = "Utility Trailer",
+local function formatVer(v)
+    local s = trim(v or "")
+    if s == "" or s == "unknown" then return "v?" end
+    if s:sub(1, 1):lower() == "v" then return s end
+    return "v" .. s
+end
+
+local function readAllVersions()
+    local vers = {
+        hub   = "unknown",
+        fish  = "unknown",
+        sweep = "unknown",
+        pilot = "unknown",
+        mech  = "unknown",
     }
-
-    local WHEELS = {
-        { name = "Ahab", file = "ahab.png" }, { name = "Virtual", file = "virtual.png" },
-        { name = "Access", file = "access.png" }, { name = "Shadow", file = "shadow.png" },
-        { name = "Mega", file = "mega.png" }, { name = "Rimshine", file = "rimshine.png" },
-        { name = "Wires", file = "wires.png" }, { name = "Classic", file = "classic.png" },
-        { name = "Twist", file = "twist.png" }, { name = "Cutter", file = "cutter.png" },
-        { name = "Switch", file = "switch.png" }, { name = "Grove", file = "grove.png" },
-        { name = "Import", file = "import.png" }, { name = "Dollar", file = "dollar.png" },
-        { name = "Trance", file = "trance.png" }, { name = "Atomic", file = "atomic.png" },
-        { name = "Offroad", file = "offroad.png" },
-    }
-
-    local PAINTJOB_CARS = {
-        { name = "Camper Van", pjs = { 0 } }, { name = "Broadway", pjs = { 0, 1 } },
-        { name = "Remington", pjs = { 0, 1, 2 } }, { name = "Slamvan", pjs = { 0, 1, 2 } },
-        { name = "Blade", pjs = { 0, 1, 2 } }, { name = "Uranus", pjs = { 0, 1, 2 } },
-        { name = "Jester", pjs = { 0, 1, 2 } }, { name = "Sultan", pjs = { 0, 1, 2 } },
-        { name = "Stratum", pjs = { 0, 1, 2 } }, { name = "Elegy", pjs = { 0, 1, 2 } },
-        { name = "Flash", pjs = { 0, 1, 2 } }, { name = "Savanna", pjs = { 0, 1, 2 } },
-        { name = "Tornado", pjs = { 0, 1, 2 } },
-    }
-
-    local SORTED_WHEEL_NAMES = {}
-    for _, w in ipairs(WHEELS) do table.insert(SORTED_WHEEL_NAMES, w.name) end
-    table.sort(SORTED_WHEEL_NAMES, function(a, b) return a:lower() < b:lower() end)
-
-    local REMOVABLE_MODS = {
-        "Front Bumper", "Rear Bumper", "Side Skirts", "Roof", "Hydraulics",
-        "Nitro x2", "Nitro x5", "Nitro x10", "Stereo", "Wheels", "Spoiler",
-    }
-
-    local PLACEHOLDER_DEFS = {
-        {
-            key = "mc",
-            labels = { "modification component", "modification", "mc" },
-            title = "Pilih Modification Component",
-            options = {
-                { "Spoiler", "Spoiler" }, { "Front Bumper", "Front Bumper" }, { "Rear Bumper", "Rear Bumper" },
-                { "Hood", "Hood" }, { "Roof", "Roof" }, { "Exhaust", "Exhaust" },
-                { "Side Skirt", "Side Skirt" }, { "Hydraulic", "Hydraulic" }, { "Neon", "Neon" },
-                { "Velg (Pilih Nama)", "__WHEEL__" },
-            },
-        },
-        {
-            key = "el",
-            labels = { "engine level", "el" },
-            title = "Pilih Engine Upgrade",
-            options = { { "Upgrade 1", "1/3" }, { "Upgrade 2", "2/3" }, { "Upgrade 3", "3/3" } },
-        },
-        {
-            key = "bl",
-            labels = { "body level", "bl" },
-            title = "Pilih Body Upgrade",
-            options = { { "Upgrade 1", "1/3" }, { "Upgrade 2", "2/3" }, { "Upgrade 3", "3/3" } },
-        },
-        {
-            key = "ftl",
-            labels = { "fuel tank level", "ftl" },
-            title = "Pilih Fuel Tank Upgrade",
-            options = { { "Upgrade 1", "1/2" }, { "Upgrade 2", "2/2" } },
-        },
-        {
-            key = "nl",
-            labels = { "nitro level", "nl" },
-            title = "Pilih Nitro Level",
-            options = { { "Nitro 2x", "Nitro x2" }, { "Nitro 5x", "Nitro x5" }, { "Nitro 10x", "Nitro x10" } },
-        },
-        {
-            key = "remove",
-            labels = { "remove" },
-            title = "Pilih Item Remove",
-            options = { { "Modification", "__REMOVE_MOD__" }, { "Neon", "Neon" }, { "Paintjob", "Paintjob" } },
-        },
-    }
-
-    -- ============================================================
-    -- HARGA DEFAULT (1:1 DENGAN getConfigLines/loadConfig/resetConfig)
-    -- ============================================================
-    local PRICE_SCHEMA = {
-        { key = "engine_body",  cat = "Repair",    label = "Engine/Body (/comp)", default = 3.5 },
-        { key = "tire",         cat = "Repair",    label = "Tire (/comp)",        default = 2.5 },
-        { key = "fastfix",      cat = "Repair",    label = "Fast Fix",            default = 600 },
-        { key = "paintjob",     cat = "Modif",     label = "Paintjob",            default = 300 },
-        { key = "wheels",       cat = "Modif",     label = "Wheels",              default = 300 },
-        { key = "spray",        cat = "Modif",     label = "Spray",               default = 200 },
-        { key = "stereo",       cat = "Modif",     label = "Stereo",              default = 420 },
-        { key = "nitro1",       cat = "Install",   label = "Nitro x2",            default = 650 },
-        { key = "nitro2",       cat = "Install",   label = "Nitro x5",            default = 850 },
-        { key = "nitro3",       cat = "Install",   label = "Nitro x10",           default = 1000 },
-        { key = "hydraulics",   cat = "Install",   label = "Hydraulics",          default = 500 },
-        { key = "neon",         cat = "Install",   label = "Neon",                default = 450 },
-        { key = "spoiler",      cat = "BodyParts", label = "Spoiler",             default = 380 },
-        { key = "hood",         cat = "BodyParts", label = "Hood",                default = 380 },
-        { key = "roof",         cat = "BodyParts", label = "Roof",                default = 350 },
-        { key = "exhaust",      cat = "BodyParts", label = "Exhaust",             default = 400 },
-        { key = "vents",        cat = "BodyParts", label = "Vents",               default = 380 },
-        { key = "lights",       cat = "BodyParts", label = "Lights",              default = 380 },
-        { key = "front_bumper", cat = "BodyParts", label = "Front Bumper",        default = 400 },
-        { key = "rear_bumper",  cat = "BodyParts", label = "Rear Bumper",         default = 400 },
-        { key = "side_skirts",  cat = "BodyParts", label = "Side Skirts",         default = 350 },
-        { key = "bullbars",     cat = "BodyParts", label = "Bullbars",            default = 350 },
-        { key = "up_engine",    cat = "Upgrade",   label = "Up Engine",           default = 1000 },
-        { key = "up_body",      cat = "Upgrade",   label = "Up Body",             default = 850 },
-        { key = "up_tank",      cat = "Upgrade",   label = "Up Fuel Tank",        default = 850 },
-        { key = "full_up",      cat = "Packages",  label = "Full Up",             default = 6700 },
-        { key = "full_all",     cat = "Packages",  label = "Full All",            default = 7700 },
-        { key = "rem_neon",     cat = "Remove",    label = "Remove Neon",         default = 50 },
-        { key = "rem_modif",    cat = "Remove",    label = "Remove Modif",        default = 50 },
-        { key = "rem_pj",       cat = "Remove",    label = "Remove Paintjob",     default = 300 },
-    }
-
-    local SERVICE_DEFS = {
-        { cmd = "fastfix",     name = "fast fix",          key = "fastfix" },
-        { cmd = "paintjob",    name = "paintjob",          key = "paintjob" },
-        { cmd = "wheels",      name = "wheels",            key = "wheels" },
-        { cmd = "mspray",      name = "spray",             key = "spray" },
-        { cmd = "stereo",      name = "stereo",            key = "stereo" },
-        { cmd = "nitro2",      name = "nitro x2",          key = "nitro1" },
-        { cmd = "nitro5",      name = "nitro x5",          key = "nitro2" },
-        { cmd = "nitro10",     name = "nitro x10",         key = "nitro3" },
-        { cmd = "hydraulic",   name = "hydraulics",        key = "hydraulics" },
-        { cmd = "neon",        name = "neon",              key = "neon" },
-        { cmd = "spoiler",     name = "spoiler",           key = "spoiler" },
-        { cmd = "mhood",       name = "hood",              key = "hood" },
-        { cmd = "roof",        name = "roof",              key = "roof" },
-        { cmd = "exhaust",     name = "exhaust",           key = "exhaust" },
-        { cmd = "vents",       name = "vents",             key = "vents" },
-        { cmd = "lights",      name = "lights",            key = "lights" },
-        { cmd = "fbumper",     name = "front bumper",      key = "front_bumper" },
-        { cmd = "rbumper",     name = "rear bumper",       key = "rear_bumper" },
-        { cmd = "sideskirt",   name = "side skirts",       key = "side_skirts" },
-        { cmd = "bullbars",    name = "bullbars",          key = "bullbars" },
-        { cmd = "upengine",    name = "engine upgrade",    key = "up_engine" },
-        { cmd = "upbody",      name = "body upgrade",      key = "up_body" },
-        { cmd = "uptank",      name = "fuel tank upgrade", key = "up_tank" },
-        { cmd = "fullup",      name = "full up",           key = "full_up" },
-        { cmd = "fullall",     name = "full all",          key = "full_all" },
-        { cmd = "remneon",     name = "remove neon",       key = "rem_neon" },
-        { cmd = "remmodif",    name = "remove modif",      key = "rem_modif" },
-        { cmd = "rempaintjob", name = "remove paintjob",   key = "rem_pj" },
-    }
-
-    local SERVICE_MAP = {}
-    for _, s in ipairs(SERVICE_DEFS) do SERVICE_MAP[s.cmd] = s end
-
-    -- ============================================================
-    -- STATE MODUL
-    -- ============================================================
-    local Mech = {
-        enabled = false,
-        activeTab = 1, -- 1=REPAIR 2=PRICES 3=LOGS 4=WHEELS 5=PAINT 6=AUTORP
-        statusText = "OFF (Manual)",
-
-        -- Setting config
-        sendToChat = imgui.new.bool(false),
-        detailOutput = imgui.new.bool(true),
-        autoLogComp = imgui.new.bool(false),
-        autoLogMat = imgui.new.bool(false),
-        payNotifyEnabled = imgui.new.bool(true),
-        dutyCompRate = imgui.new.float(2.4),
-        dutyMatRate = imgui.new.float(1.9),
-        prices = {},
-        priceBuf = {},
-
-        -- Live data repair
-        serviceDetected = false,
-        lastVehicleName = nil,
-        lastCompEngine = 0,
-        lastCompBody = 0,
-        lastCompTire = 0,
-        lastCompSpray = 0,
-        lastPriceEngine = 0,
-        lastPriceBody = 0,
-        lastPriceTire = 0,
-        lastPriceSpray = 0,
-        lastPollSig = "",
-        lastPollAt = 0,
-        lastCalcResult = "-",
-        manualExprBuf = imgui.new.char[96](),
-
-        -- Tagihan & notifikasi pembayaran lokal ([PAY])
-        lastBillTotal = 0,
-        lastBillLabel = "-",
-        lastBillAt = 0,
-        payTestBuf = imgui.new.int(0),
-        toast = {
-            active = false,
-            kind = "ok", -- "ok" (hijau) | "short" (merah) | "over" (kuning)
-            title = "",
-            detail = "",
-            sender = "",
-            expireAt = 0,
-        },
-
-        -- Stok komponen dimiliki (auto-detect dari TextDraw grid /items)
-        ownedComp = 0,
-        ownedCompKnown = false,
-        ownedCompBuf = imgui.new.int(0),
-        ownedCompUpdatedAt = "-",
-        invTds = {},
-
-        -- Duty & Logs
-        dutyComp = imgui.new.int(0),
-        dutyMat = imgui.new.int(0),
-        dutyDeposit = imgui.new.int(0),
-        totalLoggedComp = 0,
-        totalLoggedMat = 0,
-        historyLog = {},
-        logsDirty = false,
-        lastExportStatus = "-",
-
-        -- Preview aset
-        wheelSearch = imgui.new.char[64](),
-        pjSearch = imgui.new.char[64](),
-        pjCarIdx = 1,
-        pjIdIdx = 0,
-        texturesLoaded = false,
-
-        -- AutoRP
-        autoRpList = {},
-        selectedRpIdx = 0,
-        rpNameBuf = imgui.new.char[64](),
-        rpCmdBuf = imgui.new.char[48](),
-        rpDelayBuf = imgui.new.int(1500),
-        rpSeqBuf = imgui.new.char[1024](),
-        rpStatus = "-",
-        pendingRp = nil,
-        pickerMode = nil, -- nil | "main" | "wheel" | "remove_mod"
-    }
-
-    for _, item in ipairs(PRICE_SCHEMA) do
-        Mech.prices[item.key] = item.default
-        Mech.priceBuf[item.key] = imgui.new.float(item.default)
-    end
-
-    local function syncPriceBufs()
-        for _, item in ipairs(PRICE_SCHEMA) do
-            Mech.priceBuf[item.key][0] = Mech.prices[item.key]
+    local path = resolveWorkFilePath("version.txt")
+    local f = io.open(path, "r")
+    if not f then return vers end
+    for line in f:lines() do
+        local c = trim(tostring(line):gsub("\r", ""))
+        if c ~= "" and c:sub(1, 1) ~= "#" then
+            local k, v = c:match("^([%w_]+)%s*=%s*(.*)$")
+            if k and v then
+                v = trim(v)
+                if k == "hub_version"   and v ~= "" then vers.hub   = v end
+                if k == "fish_version"  and v ~= "" then vers.fish  = v end
+                if k == "sweep_version" and v ~= "" then vers.sweep = v end
+                if k == "pilot_version" and v ~= "" then vers.pilot = v end
+                if k == "mech_version"  and v ~= "" then vers.mech  = v end
+            end
         end
     end
+    f:close()
+    return vers
+end
 
-    local function recalcLivePrices()
-        local eb = tonumber(Mech.prices.engine_body) or 3.5
-        local tr = tonumber(Mech.prices.tire) or 2.5
-        local sprayFee = tonumber(Mech.prices.spray) or 0
-        Mech.lastPriceEngine = Mech.lastCompEngine * eb
-        Mech.lastPriceBody = Mech.lastCompBody * eb
-        Mech.lastPriceTire = Mech.lastCompTire * tr
-        -- Rumus Spray Car: (komponen * harga engine/body) + harga spray
-        Mech.lastPriceSpray = (Mech.lastCompSpray > 0) and ((Mech.lastCompSpray * eb) + sprayFee) or 0
+local VERSIONS    = readAllVersions()
+local HUB_VERSION = VERSIONS.hub
+
+local function itemEditFinished()
+    if imgui.IsItemDeactivatedAfterEdit then
+        local ok, done = pcall(imgui.IsItemDeactivatedAfterEdit)
+        return ok and done
     end
+    return false
+end
 
-    local function fmtCompPair(needed)
-        local n = tonumber(needed) or 0
-        if Mech.ownedCompKnown then
-            return string.format("%d/%d", n, Mech.ownedComp)
-        end
-        return string.format("%d/?", n)
-    end
-
-    local function fmtStockColorTag(needed)
-        if not Mech.ownedCompKnown then return "{FFD147}" end
-        return (Mech.ownedComp >= (tonumber(needed) or 0)) and "{55FF88}" or "{FF5555}"
-    end
-
-    local function stockImColor(needed)
-        if not Mech.ownedCompKnown then return imgui.ImVec4(1.0, 0.85, 0.28, 1.0) end
-        if Mech.ownedComp >= (tonumber(needed) or 0) then
-            return imgui.ImVec4(0.35, 1.0, 0.55, 1.0)
-        end
-        return imgui.ImVec4(1.0, 0.35, 0.40, 1.0)
-    end
-
-    function Mech.hasActiveToast()
-        if not Mech.toast.active then return false end
-        if os.clock() >= Mech.toast.expireAt then
-            Mech.toast.active = false
-            return false
-        end
+local function pushStyleVarFloat(var, val)
+    if var == nil then return false end
+    if imgui.PushStyleVarFloat then
+        imgui.PushStyleVarFloat(var, val)
+        return true
+    elseif imgui.PushStyleVar then
+        imgui.PushStyleVar(var, val)
         return true
     end
+    return false
+end
 
-    local function showPaymentToast(received, bill, sender)
-        local recv = tonumber(received) or 0
-        local tagihan = tonumber(bill) or 0
-        local diff = recv - tagihan
-        local fromName = (sender and sender ~= "") and sender or "Pelanggan"
-
-        if math.abs(diff) < 0.01 then
-            Mech.toast.kind = "ok"
-            Mech.toast.title = "UANG DITERIMA (PAS)"
-            Mech.toast.detail = string.format("Diterima: $%s | Tagihan: $%s", fmtNum(recv), fmtNum(tagihan))
-            botNotify(string.format("{55FF88}[PAY PAS]{FFFFFF} %s: {55FF88}$%s{FFFFFF} (Tagihan: $%s)", fromName, fmtNum(recv), fmtNum(tagihan)))
-        elseif diff < 0 then
-            local kurang = math.abs(diff)
-            Mech.toast.kind = "short"
-            Mech.toast.title = "UANG KURANG"
-            Mech.toast.detail = string.format("Diterima: $%s | Kurang: $%s", fmtNum(recv), fmtNum(kurang))
-            botNotify(string.format("{FF5555}[PAY KURANG]{FFFFFF} %s: {FF5555}$%s{FFFFFF} (Kurang: {FF5555}$%s{FFFFFF} dari $%s)", fromName, fmtNum(recv), fmtNum(kurang), fmtNum(tagihan)))
-        else
-            Mech.toast.kind = "over"
-            Mech.toast.title = "UANG LEBIH"
-            Mech.toast.detail = string.format("Diterima: $%s | Kembali: $%s", fmtNum(recv), fmtNum(diff))
-            botNotify(string.format("{FFD147}[PAY LEBIH]{FFFFFF} %s: {FFD147}$%s{FFFFFF} (Kembali: {FFD147}$%s{FFFFFF} dari $%s)", fromName, fmtNum(recv), fmtNum(diff), fmtNum(tagihan)))
-        end
-        Mech.toast.sender = fromName
-        Mech.toast.active = true
-        Mech.toast.expireAt = os.clock() + 6.0
-    end
-
-    function Mech.drawToast()
-        if not Mech.hasActiveToast() then return end
-        local col
-        if Mech.toast.kind == "ok" then
-            col = imgui.ImVec4(0.35, 1.0, 0.55, 1.0)
-        elseif Mech.toast.kind == "short" then
-            col = imgui.ImVec4(1.0, 0.35, 0.40, 1.0)
-        else
-            col = imgui.ImVec4(1.0, 0.85, 0.28, 1.0)
-        end
-        imgui.PushStyleColor(imgui.Col.WindowBg, imgui.ImVec4(0.06, 0.04, 0.07, 0.92))
-        imgui.PushStyleColor(imgui.Col.Border, col)
-        local flags = imgui.WindowFlags.NoTitleBar
-            + imgui.WindowFlags.NoResize
-            + imgui.WindowFlags.NoMove
-            + imgui.WindowFlags.NoInputs
-            + imgui.WindowFlags.NoFocusOnAppearing
-            + imgui.WindowFlags.AlwaysAutoResize
-        local io = imgui.GetIO()
-        local cx = (io and io.DisplaySize and io.DisplaySize.x > 0) and (io.DisplaySize.x * 0.5) or 400
-        imgui.SetNextWindowPos(imgui.ImVec2(cx, 55 * AL_DPI_SCALE), imgui.Cond.Always, imgui.ImVec2(0.5, 0.0))
-        if imgui.Begin("##nekohub_mech_pay_toast", nil, flags) then
-            imgui.TextColored(col, Mech.toast.title)
-            if Mech.toast.sender ~= "" then
-                imgui.TextDisabled("Dari: " .. Mech.toast.sender)
-            end
-            imgui.Text(Mech.toast.detail)
-            imgui.End()
-        end
-        imgui.PopStyleColor(2)
-    end
-
-    function Mech.turnOff()
-        Mech.enabled = false
-        Mech.pendingRp = nil
-        Mech.pickerMode = nil
-        Mech.statusText = "OFF (Manual)"
-    end
-
-    function Mech.toggle()
-        Mech.enabled = not Mech.enabled
-        if Mech.enabled then
-            Mech.statusText = "ON (Manual)"
-            botNotify("{00FF88}[NekoHub Mech]{FFFFFF} Mode Mechanic AKTIF.")
-        else
-            Mech.turnOff()
-            botNotify("{FFAA00}[NekoHub Mech]{FFFFFF} Mode Mechanic NONAKTIF.")
-        end
-    end
-
-    -- ============================================================
-    -- CONFIG TERPUSAT (lunar_pride_hub.cfg)
-    -- ============================================================
-    function Mech.getConfigLines()
-        local lines = {
-            "# --- Mechanic Helper ---",
-            "mech_send_chat=" .. tostring(Mech.sendToChat[0]),
-            "mech_detail_output=" .. tostring(Mech.detailOutput[0]),
-            "mech_auto_log_comp=" .. tostring(Mech.autoLogComp[0]),
-            "mech_auto_log_mat=" .. tostring(Mech.autoLogMat[0]),
-            "mech_pay_notify=" .. tostring(Mech.payNotifyEnabled[0]),
-            "mech_owned_comp=" .. tostring(Mech.ownedComp),
-            "mech_duty_comp_rate=" .. fmtNum(Mech.dutyCompRate[0]),
-            "mech_duty_mat_rate=" .. fmtNum(Mech.dutyMatRate[0]),
-        }
-        for _, item in ipairs(PRICE_SCHEMA) do
-            table.insert(lines, "mech_price_" .. item.key .. "=" .. fmtNum(Mech.prices[item.key]))
-        end
-        return lines
-    end
-
-    function Mech.loadConfig(parsed)
-        if type(parsed) ~= "table" then return end
-        if parsed.mech_send_chat ~= nil then Mech.sendToChat[0] = parseBoolStr(parsed.mech_send_chat, false) end
-        if parsed.mech_detail_output ~= nil then Mech.detailOutput[0] = parseBoolStr(parsed.mech_detail_output, true) end
-        if parsed.mech_auto_log_comp ~= nil then Mech.autoLogComp[0] = parseBoolStr(parsed.mech_auto_log_comp, false) end
-        if parsed.mech_auto_log_mat ~= nil then Mech.autoLogMat[0] = parseBoolStr(parsed.mech_auto_log_mat, false) end
-        if parsed.mech_pay_notify ~= nil then Mech.payNotifyEnabled[0] = parseBoolStr(parsed.mech_pay_notify, true) end
-        if parsed.mech_owned_comp ~= nil then
-            local n = math.floor(tonumber(parsed.mech_owned_comp) or 0)
-            if n > 0 then
-                Mech.ownedComp = n
-                Mech.ownedCompBuf[0] = n
-                Mech.ownedCompKnown = true
-            end
-        end
-        if parsed.mech_duty_comp_rate ~= nil then
-            local n = tonumber(parsed.mech_duty_comp_rate)
-            if n and n >= 0 then Mech.dutyCompRate[0] = n end
-        end
-        if parsed.mech_duty_mat_rate ~= nil then
-            local n = tonumber(parsed.mech_duty_mat_rate)
-            if n and n >= 0 then Mech.dutyMatRate[0] = n end
-        end
-        for _, item in ipairs(PRICE_SCHEMA) do
-            local raw = parsed["mech_price_" .. item.key]
-            if raw ~= nil then
-                local n = tonumber(raw)
-                if n and n >= 0 then Mech.prices[item.key] = n end
-            end
-        end
-        syncPriceBufs()
-        recalcLivePrices()
-    end
-
-    function Mech.resetConfig()
-        Mech.sendToChat[0] = false
-        Mech.detailOutput[0] = true
-        Mech.autoLogComp[0] = false
-        Mech.autoLogMat[0] = false
-        Mech.payNotifyEnabled[0] = true
-        Mech.ownedComp = 0
-        Mech.ownedCompBuf[0] = 0
-        Mech.ownedCompKnown = false
-        Mech.dutyCompRate[0] = 2.4
-        Mech.dutyMatRate[0] = 1.9
-        for _, item in ipairs(PRICE_SCHEMA) do
-            Mech.prices[item.key] = item.default
-        end
-        syncPriceBufs()
-        recalcLivePrices()
-    end
-
-    -- ============================================================
-    -- LOGS & EXPORT TXT (UNIVERSAL PC + ANDROID)
-    -- ============================================================
-    local function loadLogs()
-        ensureDir(DATA_DIR)
-        local f = io.open(LOG_FILE, "r")
-        if not f then
-            Mech.totalLoggedComp = 0
-            Mech.totalLoggedMat = 0
-            Mech.historyLog = {}
-            return
-        end
-        Mech.totalLoggedComp = tonumber(f:read("*l")) or 0
-        Mech.totalLoggedMat = tonumber(f:read("*l")) or 0
-        Mech.historyLog = {}
-        for line in f:lines() do
-            local cleanLine = tostring(line):gsub("\r", "")
-            local t = trim(cleanLine)
-            if t ~= "" then table.insert(Mech.historyLog, t) end
-        end
-        f:close()
-    end
-
-    local function saveLogs()
-        ensureDir(DATA_DIR)
-        local f = io.open(LOG_FILE, "w")
-        if not f then return false end
-        f:write(tostring(Mech.totalLoggedComp) .. "\n")
-        f:write(tostring(Mech.totalLoggedMat) .. "\n")
-        for _, line in ipairs(Mech.historyLog) do
-            f:write(line .. "\n")
-        end
-        f:flush()
-        f:close()
-        Mech.logsDirty = false
+local function pushStyleVarVec2(var, val)
+    if var == nil then return false end
+    if imgui.PushStyleVarVec2 then
+        imgui.PushStyleVarVec2(var, val)
+        return true
+    elseif imgui.PushStyleVar then
+        imgui.PushStyleVar(var, val)
         return true
     end
+    return false
+end
 
-    function Mech.flush()
-        if Mech.logsDirty then saveLogs() end
+local function setWindowPosSafe(x, y)
+    local pos = imgui.ImVec2(x, y)
+    if imgui.SetWindowPosVec2 then
+        local ok = pcall(imgui.SetWindowPosVec2, pos)
+        if ok then return end
+    end
+    if imgui.SetWindowPos then
+        pcall(imgui.SetWindowPos, pos)
+    end
+end
+
+local function colorU32(vec4, fallback)
+    if imgui.ColorConvertFloat4ToU32 then
+        local ok, c = pcall(imgui.ColorConvertFloat4ToU32, vec4)
+        if ok and c then return c end
+    end
+    return fallback or 0xFFFFFFFF
+end
+
+-- Palet Monochrome Minimalis
+local COL = {
+    bgMain     = imgui.ImVec4(0.065, 0.065, 0.070, 0.97),
+    bgCard     = imgui.ImVec4(0.105, 0.105, 0.112, 1.00),
+    bgSidebar  = imgui.ImVec4(0.082, 0.082, 0.088, 1.00),
+    border     = imgui.ImVec4(0.22,  0.22,  0.24,  1.00),
+    text       = imgui.ImVec4(0.93,  0.93,  0.94,  1.00),
+    textMuted  = imgui.ImVec4(0.56,  0.56,  0.59,  1.00),
+    accent     = imgui.ImVec4(0.90,  0.90,  0.92,  1.00),
+    accentText = imgui.ImVec4(0.07,  0.07,  0.08,  1.00),
+    btn        = imgui.ImVec4(0.16,  0.16,  0.175, 1.00),
+    btnHover   = imgui.ImVec4(0.24,  0.24,  0.26,  1.00),
+    btnActive  = imgui.ImVec4(0.32,  0.32,  0.35,  1.00),
+    on         = imgui.ImVec4(0.38,  0.92,  0.55,  1.00),
+    off        = imgui.ImVec4(0.50,  0.50,  0.54,  1.00),
+    warn       = imgui.ImVec4(0.95,  0.76,  0.30,  1.00),
+    err        = imgui.ImVec4(0.95,  0.38,  0.38,  1.00),
+}
+
+local function drawSelectButton(label, selected, width, height)
+    if selected then
+        imgui.PushStyleColor(imgui.Col.Button,        imgui.ImVec4(0.88, 0.88, 0.90, 1.0))
+        imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.96, 0.96, 0.98, 1.0))
+        imgui.PushStyleColor(imgui.Col.ButtonActive,  imgui.ImVec4(0.78, 0.78, 0.82, 1.0))
+        imgui.PushStyleColor(imgui.Col.Text,          imgui.ImVec4(0.07, 0.07, 0.08, 1.0))
+    else
+        imgui.PushStyleColor(imgui.Col.Button,        imgui.ImVec4(0.13, 0.13, 0.145, 1.0))
+        imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.20, 0.20, 0.22,  1.0))
+        imgui.PushStyleColor(imgui.Col.ButtonActive,  imgui.ImVec4(0.27, 0.27, 0.30,  1.0))
+        imgui.PushStyleColor(imgui.Col.Text,          imgui.ImVec4(0.82, 0.82, 0.85,  1.0))
+    end
+    local clicked = imgui.Button(label, imgui.ImVec2(width, (height or 32) * AL_DPI_SCALE))
+    imgui.PopStyleColor(4)
+    return clicked
+end
+
+-- ============================================================
+-- ANTI-AFK (AUTO CMD /afk <kode> + OPSIONAL BOLAK-BALIK)
+-- ============================================================
+local AntiAfk = {
+    enabled     = imgui.new.bool(false), -- default OFF saat load
+    autoCmd     = imgui.new.bool(true),  -- otomatis kirim /afk <kode>
+    autoMove    = imgui.new.bool(false), -- opsional: gerak bolak-balik
+    interval    = imgui.new.int(60),     -- detik (untuk gerak bolak-balik)
+    duration    = imgui.new.int(300),    -- ms (untuk gerak bolak-balik)
+    stepBack    = false,
+    nextTick    = 0,
+    stepping    = false,
+    stepCount   = 0,
+    cmdCount    = 0,
+    lastCode    = "-",
+    lastSentAt  = 0,
+    sending     = false,
+    inAfkMode   = false,
+    statusText  = "Nonaktif",
+}
+
+function AntiAfk.turnOff()
+    AntiAfk.enabled[0] = false
+    AntiAfk.nextTick = 0
+    AntiAfk.stepBack = false
+    AntiAfk.sending = false
+    AntiAfk.inAfkMode = false
+    AntiAfk.statusText = "Nonaktif"
+end
+
+function AntiAfk.checkText(text)
+    if not AntiAfk.enabled[0] or not AntiAfk.autoCmd[0] then return end
+    local clean = stripGtaTags(text):lower()
+    if clean == "" then return end
+
+    local code = clean:match("/afk%s+(%d+)")
+    if not code then return end
+
+    local now = os.clock()
+    if AntiAfk.sending then return end
+    if code == AntiAfk.lastCode and (now - AntiAfk.lastSentAt) < 5.0 then return end
+
+    AntiAfk.sending = true
+    AntiAfk.inAfkMode = true
+    AntiAfk.lastCode = code
+    AntiAfk.statusText = "Deteksi kode: /afk " .. code
+
+    lua_thread.create(function()
+        wait(math.random(1200, 2200))
+        if AntiAfk.enabled[0] and AntiAfk.autoCmd[0] then
+            sampSendChat("/afk " .. code)
+            AntiAfk.lastSentAt = os.clock()
+            AntiAfk.cmdCount = AntiAfk.cmdCount + 1
+            AntiAfk.statusText = "Terkirim: /afk " .. code
+            sampAddChatMessage("{00FF00}[NekoHub]{FFFFFF} Auto-AFK kirim: /afk " .. code, -1)
+        end
+        wait(2000)
+        AntiAfk.sending = false
+    end)
+end
+
+function AntiAfk.onServerMessage(text)
+    if not AntiAfk.enabled[0] then return end
+    local clean = stripGtaTags(text):lower()
+    if clean:find("entering afk mode", 1, true) then
+        AntiAfk.inAfkMode = true
+        AntiAfk.statusText = "Masuk AFK, menunggu kode..."
+    elseif clean:find("leaving from afk mode", 1, true) then
+        AntiAfk.inAfkMode = false
+        AntiAfk.statusText = "Keluar dari AFK Mode!"
+    end
+end
+
+function AntiAfk.doStep()
+    if AntiAfk.stepping then return end
+    if isCharInAnyCar(PLAYER_PED) then
+        AntiAfk.statusText = "Skip gerak (di kendaraan)"
+        return
+    end
+    if sampIsChatInputActive() or sampIsDialogActive() then
+        AntiAfk.statusText = "Skip gerak (chat/dialog aktif)"
+        return
     end
 
-    local function exportLogsToTxt()
-        ensureDir(DATA_DIR)
-        local dateStr = os.date("%d-%m-%Y")
-        local fullPath = DATA_DIR .. "export_" .. dateStr .. ".txt"
-        local f = io.open(fullPath, "w")
-        if not f then
-            Mech.lastExportStatus = "Gagal menulis file!"
-            botNotify("{FF4444}[NekoHub Mech]{FFFFFF} Gagal export TXT ke " .. fullPath)
+    AntiAfk.stepping = true
+    lua_thread.create(function()
+        local dir = AntiAfk.stepBack and 128 or -128
+        local dur = clamp(AntiAfk.duration[0], 150, 800)
+        local endTime = os.clock() + (dur / 1000)
+
+        while os.clock() < endTime and AntiAfk.enabled[0] and AntiAfk.autoMove[0] do
+            setGameKeyState(1, dir)
+            wait(0)
+        end
+        setGameKeyState(1, 0)
+
+        AntiAfk.stepBack = not AntiAfk.stepBack
+        AntiAfk.stepCount = AntiAfk.stepCount + 1
+        AntiAfk.stepping = false
+    end)
+end
+
+function AntiAfk.tick(now)
+    if not AntiAfk.enabled[0] then
+        AntiAfk.nextTick = 0
+        AntiAfk.stepBack = false
+        return
+    end
+    if AntiAfk.autoMove[0] then
+        if AntiAfk.nextTick == 0 then
+            AntiAfk.nextTick = now + clamp(AntiAfk.interval[0], 15, 300)
+        elseif now >= AntiAfk.nextTick then
+            AntiAfk.doStep()
+            AntiAfk.nextTick = now + clamp(AntiAfk.interval[0], 15, 300)
+        end
+    else
+        AntiAfk.nextTick = 0
+    end
+end
+
+-- ============================================================
+-- HELPER MATEMATIKA & KENDARAAN BERSAMA (DIPAKAI SWEEP & PILOT)
+-- ============================================================
+local Math = {}
+
+function Math.dist3d(x1, y1, z1, x2, y2, z2)
+    local dx, dy, dz = x2 - x1, y2 - y1, z2 - z1
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+end
+
+function Math.dist2d(x1, y1, x2, y2)
+    local dx, dy = x2 - x1, y2 - y1
+    return math.sqrt(dx * dx + dy * dy)
+end
+
+function Math.unitVec2d(x1, y1, x2, y2)
+    local dx, dy = x2 - x1, y2 - y1
+    local d = math.sqrt(dx * dx + dy * dy)
+    if d < 0.0001 then return 0, 0, 0 end
+    return dx / d, dy / d, d
+end
+
+function Math.headingToCoord(x1, y1, x2, y2)
+    local h = math.deg(math.atan2(-(x2 - x1), y2 - y1))
+    if h < 0 then h = h + 360 end
+    return h
+end
+
+function Math.angleDiff(targetDeg, currentDeg)
+    return ((targetDeg - currentDeg + 540) % 360) - 180
+end
+
+function Math.isValidCoord(x, y, z)
+    if type(x) ~= "number" or type(y) ~= "number" or type(z) ~= "number" then return false end
+    if x ~= x or y ~= y or z ~= z then return false end
+    if math.abs(x) < 0.01 and math.abs(y) < 0.01 and math.abs(z) < 0.01 then return false end
+    return true
+end
+
+function Math.isClearLOS(x1, y1, z1, x2, y2, z2)
+    if not isLineOfSightClear then return true end
+    local ok, clear = pcall(
+        isLineOfSightClear,
+        x1, y1, z1 + 1.0, x2, y2, z2 + 1.0,
+        true, false, false, true, false
+    )
+    if ok and type(clear) == "boolean" then return clear end
+    return true
+end
+
+function Math.computeSlipAngle(car, curHeading, curSpeedMs)
+    if curSpeedMs < 4.5 or not getCarSpeedVector then return 0 end
+    local ok, vx, vy = pcall(getCarSpeedVector, car)
+    if not ok or type(vx) ~= "number" or type(vy) ~= "number" then return 0 end
+    local spd2d = math.sqrt(vx * vx + vy * vy)
+    if spd2d < 3.5 then return 0 end
+    local velHeading = math.deg(math.atan2(-vx, vy))
+    if velHeading < 0 then velHeading = velHeading + 360 end
+    local slip = math.abs(Math.angleDiff(velHeading, curHeading))
+    if slip > 80 then return 0 end
+    return slip
+end
+
+function Math.computeUpcomingTurn(cx, cy, tx, ty, nx, ny)
+    if not nx or not ny then return 0, 0 end
+    local f1x, f1y, d1 = Math.unitVec2d(cx, cy, tx, ty)
+    local f2x, f2y, d2 = Math.unitVec2d(tx, ty, nx, ny)
+    if d1 < 1.0 or d2 < 1.0 then return 0, 0 end
+    local dot = clamp(f1x * f2x + f1y * f2y, -1.0, 1.0)
+    local ang = math.deg(math.acos(dot))
+    local cross = f1x * f2y - f1y * f2x
+    return ang, cross
+end
+
+-- ============================================================
+-- CONTEXT BERSAMA UNTUK SEMUA MODUL
+-- ============================================================
+local HUB_MAIN_CMD   = normalizeChatCmd(CUSTOM_COMMANDS.HUB_MAIN)
+local HUB_ALT_CMD    = normalizeChatCmd(CUSTOM_COMMANDS.HUB_ALT)
+local HUB_FISH_CMD   = normalizeChatCmd(CUSTOM_COMMANDS.HUB_FISH)
+local HUB_SWEEP_CMD  = normalizeChatCmd(CUSTOM_COMMANDS.HUB_SWEEP)
+local HUB_PILOT_CMD  = normalizeChatCmd(CUSTOM_COMMANDS.HUB_PILOT)
+local HUB_MECH_CMD   = normalizeChatCmd(CUSTOM_COMMANDS.HUB_MECH)
+local FISH_START_CMD = normalizeServerCmd(CUSTOM_COMMANDS.FISH_START, "/fish")
+local FISH_LIST_CMD  = normalizeServerCmd(CUSTOM_COMMANDS.FISH_LIST, "/fishes")
+
+local modDir = loaderEnv.modDir or resolveWorkFilePath("nekohub/")
+if modDir:sub(-1) ~= "/" and modDir:sub(-1) ~= "\\" then modDir = modDir .. "/" end
+
+local show = imgui.new.bool(false)
+local minimized = imgui.new.bool(false)
+local activePage = 0
+local floatWasDragging = false
+local hubWantTextInput = false
+
+local Fish, Sweep, Pilot, Mech
+local modErrors = {}
+
+local Config = {
+    FILE_NAME = CONFIG_FILE_NAME,
+    SAVE_DEBOUNCE_SEC = 0.25,
+    CHECK_INTERVAL_SEC = 0.25,
+    activePath = nil,
+    lastSavedBody = "",
+    dirty = false,
+    dirtyAt = 0,
+    lastCheckAt = 0,
+    saveCount = 0,
+    saveOk = true,
+    statusText = "Belum dimuat",
+    resetConfirmUntil = 0,
+}
+
+-- ============================================================
+-- CUSTOM SHORTCUT PC (TOGGLE OPEN / HIDE)
+-- ============================================================
+local okVkLib, vkeysLib = pcall(require, "vkeys")
+local VK_NAMES = {
+    [0x08] = "Backspace", [0x09] = "Tab",      [0x0D] = "Enter",
+    [0x10] = "Shift",     [0x11] = "Ctrl",     [0x12] = "Alt",
+    [0x13] = "Pause",     [0x14] = "CapsLock", [0x1B] = "ESC",
+    [0x20] = "Space",     [0x21] = "PgUp",     [0x22] = "PgDn",
+    [0x23] = "End",       [0x24] = "Home",     [0x25] = "Left",
+    [0x26] = "Up",        [0x27] = "Right",    [0x28] = "Down",
+    [0x2C] = "PrtScr",    [0x2D] = "Insert",   [0x2E] = "Delete",
+    [0x6A] = "Num*",      [0x6B] = "Num+",     [0x6D] = "Num-",
+    [0x6E] = "Num.",      [0x6F] = "Num/",
+    [0x70] = "F1",  [0x71] = "F2",  [0x72] = "F3",  [0x73] = "F4",
+    [0x74] = "F5",  [0x75] = "F6",  [0x76] = "F7",  [0x77] = "F8",
+    [0x78] = "F9",  [0x79] = "F10", [0x7A] = "F11", [0x7B] = "F12",
+    [0x90] = "NumLock",   [0x91] = "ScrollLock",
+    [0xBA] = ";", [0xBB] = "=", [0xBC] = ",", [0xBD] = "-",
+    [0xBE] = ".", [0xBF] = "/", [0xC0] = "`", [0xDB] = "[",
+    [0xDC] = "\\", [0xDD] = "]", [0xDE] = "'",
+}
+
+local Hotkey = {
+    DEFAULT_VK = 0x2D, -- Insert
+    vk = 0x2D,         -- 0 = nonaktif
+    mode = "close",    -- "close" | "minimize"
+    recording = false,
+    recordStartAt = 0,
+    ignoreUntil = 0,
+    lastDown = false,
+    recPrevDown = {},
+    statusText = "Siap digunakan",
+}
+
+function Hotkey.getKeyName(vk)
+    vk = tonumber(vk) or 0
+    if vk <= 0 then return "Nonaktif" end
+    if VK_NAMES[vk] then return VK_NAMES[vk] end
+    if vk >= 0x30 and vk <= 0x39 then return string.char(vk) end
+    if vk >= 0x41 and vk <= 0x5A then return string.char(vk) end
+    if vk >= 0x60 and vk <= 0x69 then return "Num" .. tostring(vk - 0x60) end
+    if okVkLib and vkeysLib and vkeysLib.id_to_name then
+        local okN, n = pcall(vkeysLib.id_to_name, vk)
+        if okN and type(n) == "string" and n ~= "" then return n end
+    end
+    return string.format("VK_0x%02X", vk)
+end
+
+function Hotkey.startRecord()
+    if not CAN_USE_HOTKEY then return end
+    Hotkey.recording = true
+    Hotkey.recordStartAt = os.clock() + 0.25
+    Hotkey.recPrevDown = {}
+    for code = 8, 254 do
+        if code < 0xA0 or code > 0xA5 then
+            local ok, d = pcall(isKeyDown, code)
+            Hotkey.recPrevDown[code] = (ok and d) and true or false
+        end
+    end
+    Hotkey.statusText = "Tekan tombol keyboard... (ESC batal)"
+end
+
+function Hotkey.cancelRecord()
+    Hotkey.recording = false
+    Hotkey.recPrevDown = {}
+    Hotkey.statusText = "Rekam dibatalkan"
+end
+
+function Hotkey.clear()
+    Hotkey.recording = false
+    Hotkey.vk = 0
+    Hotkey.lastDown = false
+    Hotkey.statusText = "Shortcut dinonaktifkan"
+    Config.markDirty()
+end
+
+function Hotkey.toggleHub()
+    if show[0] then
+        show[0] = false
+        minimized[0] = (Hotkey.mode == "minimize")
+    else
+        minimized[0] = false
+        show[0] = true
+    end
+end
+
+function Hotkey.tick(now)
+    if not CAN_USE_HOTKEY then return end
+
+    if Hotkey.recording then
+        if not show[0] then
+            Hotkey.recording = false
+            Hotkey.statusText = "Rekam dibatalkan"
             return
         end
-        f:write("=================================================\n")
-        f:write("       NEKOHUB MECHANIC DUTY REPORT LOGS\n")
-        f:write("       Export Date: " .. os.date("%Y-%m-%d %H:%M:%S") .. "\n")
-        f:write("=================================================\n\n")
-        f:write("USAGE DETAILS:\n")
-        for _, v in ipairs(Mech.historyLog) do
-            f:write("- " .. v .. "\n")
-        end
-        f:write("\n-------------------------------------------------\n")
-        f:write("OVERALL TOTALS:\n")
-        f:write("> Total Components Used : " .. tostring(Mech.totalLoggedComp) .. "\n")
-        f:write("> Total Materials Used  : " .. tostring(Mech.totalLoggedMat) .. "\n")
-        f:write("=================================================\n")
-        f:flush()
-        f:close()
-        Mech.lastExportStatus = "OK: export_" .. dateStr .. ".txt"
-        botNotify("{55FF88}[NekoHub Mech]{FFFFFF} Export disimpan: " .. fullPath)
-    end
-
-    -- ============================================================
-    -- AUTORP (TANPA LOCK PASSWORD, NATIVE LFS PC + FALLBACK _index.txt ANDROID)
-    -- ============================================================
-    local function getNearestVehicleName()
-        -- 1. Jika player sedang di dalam kendaraan
-        if isCharInAnyCar and PLAYER_PED then
-            local okIn, inCar = pcall(isCharInAnyCar, PLAYER_PED)
-            if okIn and inCar then
-                local okVeh, veh = pcall(storeCarCharIsInNoSave, PLAYER_PED)
-                if okVeh and veh and doesVehicleExist and doesVehicleExist(veh) then
-                    local okM, model = pcall(getCarModel, veh)
-                    if okM and model then return VEHICLE_NAMES[model] or "Vehicle" end
-                end
-            end
-        end
-
-        -- 2. Cari kendaraan terdekat di sekitar player (wajib getCarCoordinates)
-        if getCharCoordinates and getCarCoordinates and getAllVehicles and PLAYER_PED then
-            local okP, myX, myY, myZ = pcall(getCharCoordinates, PLAYER_PED)
-            local okAll, list = pcall(getAllVehicles)
-            if okP and okAll and type(list) == "table" then
-                local closestModel, closestDist = nil, 15.0
-                for _, veh in ipairs(list) do
-                    if doesVehicleExist and doesVehicleExist(veh) then
-                        local okC, vx, vy, vz = pcall(getCarCoordinates, veh)
-                        if okC and vx and vy and vz then
-                            local dx, dy, dz = vx - myX, vy - myY, vz - myZ
-                            local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
-                            if dist < closestDist then
-                                closestDist = dist
-                                local okM, model = pcall(getCarModel, veh)
-                                if okM and model then closestModel = model end
-                            end
-                        end
+        if now < Hotkey.recordStartAt then return end
+        for code = 8, 254 do
+            if code < 0xA0 or code > 0xA5 then
+                local ok, d = pcall(isKeyDown, code)
+                local down = (ok and d) and true or false
+                local prev = Hotkey.recPrevDown[code]
+                Hotkey.recPrevDown[code] = down
+                if down and not prev then
+                    if code == 0x1B then
+                        Hotkey.recording = false
+                        Hotkey.ignoreUntil = now + 0.35
+                        Hotkey.statusText = "Rekam dibatalkan"
+                    else
+                        Hotkey.vk = code
+                        Hotkey.recording = false
+                        Hotkey.lastDown = true
+                        Hotkey.ignoreUntil = now + 0.45
+                        local kname = Hotkey.getKeyName(code)
+                        Hotkey.statusText = "Diatur ke [" .. kname .. "]"
+                        Config.markDirty()
+                        sampAddChatMessage("[NekoHub] Shortcut PC diatur ke: [" .. kname .. "]", 0xE6E6EB)
                     end
-                end
-                if closestModel and VEHICLE_NAMES[closestModel] then
-                    return VEHICLE_NAMES[closestModel]
+                    return
                 end
             end
         end
+        return
+    end
 
-        -- 3. Fallback: ambil dari pesan [Mechanic] You're now starts checking ...
-        if Mech.lastVehicleName and Mech.lastVehicleName ~= "" then
-            return Mech.lastVehicleName
+    if Hotkey.vk <= 0 or now < Hotkey.ignoreUntil then
+        Hotkey.lastDown = false
+        return
+    end
+
+    local ok, d = pcall(isKeyDown, Hotkey.vk)
+    local down = (ok and d) and true or false
+    if down and not Hotkey.lastDown then
+        local blocked = false
+        if sampIsChatInputActive and sampIsChatInputActive() then blocked = true end
+        if sampIsDialogActive and sampIsDialogActive() then blocked = true end
+        if sampIsScoreboardOpen and sampIsScoreboardOpen() then blocked = true end
+        if show[0] and hubWantTextInput then blocked = true end
+        if not blocked then
+            Hotkey.toggleHub()
         end
-
-        return "Vehicle"
     end
+    Hotkey.lastDown = down
+end
 
-    local function saveAutoRpIndex()
-        ensureDir(AUTORP_DIR)
-        local f = io.open(AUTORP_INDEX, "w")
-        if not f then return end
-        for _, rp in ipairs(Mech.autoRpList) do
-            f:write(rp.filename .. "\n")
+-- ============================================================
+-- MULTI-CUSTOM LOGO (PNG / JPG / JPEG + WIN32 FFI + MEM FALLBACK)
+-- ============================================================
+local Logo = {
+    customDir    = modDir .. "custom/",
+    defaultPath  = modDir .. "resource/logo.png",
+    selectedFile = "", -- "" = pakai default developer
+    size         = imgui.new.int(54),
+    files        = {},
+    texCache     = {},
+    failedCache  = {},
+    errorCache   = {},
+    statusText   = "Belum dipindai",
+    lastDebug    = "-",
+    lastDrawErr  = "",
+    lastScanAt   = 0,
+}
+
+local function normalizePathSlash(p)
+    return tostring(p or ""):gsub("\\", "/")
+end
+
+local function nativePath(p)
+    local s = normalizePathSlash(p)
+    if package.config and package.config:sub(1, 1) == "\\" then
+        return s:gsub("/", "\\")
+    end
+    return s
+end
+
+local function isSupportedImageExt(name)
+    local low = tostring(name or ""):lower()
+    return low:sub(-4) == ".png"
+        or low:sub(-4) == ".jpg"
+        or low:sub(-5) == ".jpeg"
+end
+
+local function sanitizeFileName(name)
+    local s = trim(tostring(name or "")):gsub("[\r\n]", "")
+    s = s:gsub("\\", "/")
+    s = s:match("([^/]+)$") or ""
+    if s == "" or s == "." or s == ".." then return "" end
+    if not isSupportedImageExt(s) then return "" end
+    return s
+end
+
+local function detectImageHeader(path)
+    local f = io.open(path, "rb")
+    if not f then return "MISSING", 0 end
+    local size = f:seek("end") or 0
+    f:seek("set", 0)
+    local head = f:read(12) or ""
+    f:close()
+    if size == 0 then return "EMPTY", 0 end
+    if head:sub(1, 8) == "\137PNG\r\n\026\n" then return "PNG", size end
+    if head:sub(1, 3) == "\255\216\255" then return "JPG", size end
+    if head:sub(1, 4) == "RIFF" and head:sub(9, 12) == "WEBP" then return "WEBP", size end
+    return "UNKNOWN", size
+end
+
+local function isNullTex(tex)
+    if tex == nil or tex == false then return true end
+    if type(tex) == "number" and tex == 0 then return true end
+    if type(tex) == "cdata" and ffi then
+        local okPtr, addr = pcall(function()
+            return tonumber(ffi.cast("uintptr_t", tex))
+        end)
+        if okPtr and (addr == nil or addr == 0) then
+            return true
         end
-        f:flush()
-        f:close()
+    end
+    return false
+end
+
+local function tryCreateTextureFromMemory(nPath)
+    if not imgui.CreateTextureFromFileInMemory then
+        return nil, "no_mem_api"
+    end
+    local f = io.open(nPath, "rb")
+    if not f then return nil, "baca_gagal" end
+    local data = f:read("*a")
+    f:close()
+    if not data or #data == 0 then return nil, "bytes_kosong" end
+    if not ffi then return nil, "no_ffi" end
+
+    local len = #data
+    local okBuf, buf = pcall(function()
+        local b = ffi.new("uint8_t[?]", len)
+        ffi.copy(b, data, len)
+        return b
+    end)
+    if not okBuf or not buf then return nil, "alloc_gagal" end
+
+    local ok1, tex1 = pcall(imgui.CreateTextureFromFileInMemory, buf, len)
+    if ok1 and not isNullTex(tex1) then
+        return tex1, nil
     end
 
-    local function writeAutoRpFile(rp)
-        ensureDir(AUTORP_DIR)
-        local f = io.open(AUTORP_DIR .. rp.filename, "w")
-        if not f then return false end
-        f:write(tostring(rp.name or "") .. "\n")
-        f:write(tostring(rp.mainCmd or "") .. "\n")
-        f:write(tostring(tonumber(rp.delay) or 1500) .. "\n")
-        f:write(tostring(rp.sequence or ""))
-        f:flush()
-        f:close()
-        return true
+    local ok2, tex2 = pcall(function()
+        local addr = tonumber(ffi.cast("uintptr_t", buf))
+        return imgui.CreateTextureFromFileInMemory(addr, len)
+    end)
+    if ok2 and not isNullTex(tex2) then
+        return tex2, nil
     end
 
-    local function syncUiFromSelectedRp()
-        local rp = Mech.autoRpList[Mech.selectedRpIdx]
-        if not rp then
-            imgui.StrCopy(Mech.rpNameBuf, "")
-            imgui.StrCopy(Mech.rpCmdBuf, "")
-            Mech.rpDelayBuf[0] = 1500
-            imgui.StrCopy(Mech.rpSeqBuf, "")
-            return
+    local e = (not ok1) and shortText(tostring(tex1), 22)
+        or ((not ok2) and shortText(tostring(tex2), 22) or "NULL")
+    return nil, "mem:" .. e
+end
+
+function Logo.scan(clearCache)
+    ensureDir(nativePath(Logo.customDir))
+    Logo.failedCache = {}
+    Logo.errorCache = {}
+    Logo.lastDrawErr = ""
+    if clearCache then
+        Logo.texCache = {}
+    end
+
+    local seen, found, rawNames = {}, {}, {}
+    local scanMethod = "none"
+
+    local function recordEntry(raw)
+        local clean = trim(tostring(raw or "")):gsub("[\r\n]", ""):gsub("\\", "/")
+        clean = clean:match("([^/]+)$") or ""
+        if clean == "" or clean == "." or clean == ".." then return end
+        table.insert(rawNames, clean)
+        local fn = sanitizeFileName(clean)
+        if fn == "" then return end
+        local key = fn:lower()
+        if not seen[key] then
+            seen[key] = true
+            table.insert(found, fn)
         end
-        imgui.StrCopy(Mech.rpNameBuf, tostring(rp.name or ""))
-        imgui.StrCopy(Mech.rpCmdBuf, tostring(rp.mainCmd or ""))
-        Mech.rpDelayBuf[0] = clamp(tonumber(rp.delay) or 1500, 100, 10000)
-        imgui.StrCopy(Mech.rpSeqBuf, tostring(rp.sequence or ""))
     end
 
-    local function loadAutoRpList()
-        ensureDir(AUTORP_DIR)
-        Mech.autoRpList = {}
-        local seen = {}
-
-        local function tryLoadFile(fn)
-            local cleanFn = tostring(fn or ""):gsub("\r", "")
-            fn = trim(cleanFn)
-            if fn == "" or fn == "_index.txt" or not fn:match("%.txt$") or seen[fn] then
-                return
+    -- Metode 1 (PC): Win32 FindFirstFileA via FFI (akurat & tanpa membuka cmd.exe)
+    if (not IS_ANDROID) and ffi then
+        pcall(function()
+            if not _G.__NH_WIN32_FIND_DEF then
+                ffi.cdef[[
+                    typedef struct _NH_FILETIME { uint32_t dwLowDateTime; uint32_t dwHighDateTime; } NH_FILETIME;
+                    typedef struct _NH_WIN32_FIND_DATAA {
+                        uint32_t dwFileAttributes;
+                        NH_FILETIME ftCreationTime;
+                        NH_FILETIME ftLastAccessTime;
+                        NH_FILETIME ftLastWriteTime;
+                        uint32_t nFileSizeHigh;
+                        uint32_t nFileSizeLow;
+                        uint32_t dwReserved0;
+                        uint32_t dwReserved1;
+                        char cFileName[260];
+                        char cAlternateFileName[14];
+                    } NH_WIN32_FIND_DATAA;
+                    void* FindFirstFileA(const char* lpFileName, NH_WIN32_FIND_DATAA* lpFindFileData);
+                    int FindNextFileA(void* hFindFile, NH_WIN32_FIND_DATAA* lpFindFileData);
+                    int FindClose(void* hFindFile);
+                ]]
+                _G.__NH_WIN32_FIND_DEF = true
             end
-            local f = io.open(AUTORP_DIR .. fn, "r")
-            if not f then return end
-            seen[fn] = true
-            local name = f:read("*l") or fn:gsub("%.txt$", "")
-            local cmd = f:read("*l") or ""
-            local delay = tonumber(f:read("*l")) or 1500
-            local seqLines = {}
-            for sl in f:lines() do
-                local cleanLine = tostring(sl):gsub("\r", "")
-                table.insert(seqLines, cleanLine)
-            end
-            f:close()
-            table.insert(Mech.autoRpList, {
-                filename = fn,
-                name = trim(name),
-                mainCmd = trim(cmd),
-                delay = clamp(delay, 100, 10000),
-                sequence = table.concat(seqLines, "\n"),
-            })
-        end
-
-        -- 1. Baca dari _index.txt dulu (fallback utama untuk Android/MonetLoader)
-        local idxFile = io.open(AUTORP_INDEX, "r")
-        if idxFile then
-            for line in idxFile:lines() do
-                tryLoadFile(line)
-            end
-            idxFile:close()
-        end
-
-        -- 2. Scan langsung semua file .txt di folder autorp (Native lfs + fallback dir /b)
-        local okLfs, lfs = pcall(require, "lfs")
-        if okLfs and lfs and lfs.dir then
-            local cleanDir = normDirNoSlash(AUTORP_DIR)
-            local okIter, iter, dirObj = pcall(lfs.dir, cleanDir)
-            if okIter and iter then
-                for fn in iter, dirObj do
-                    tryLoadFile(fn)
-                end
-            end
-        elseif package.config and package.config:sub(1, 1) == "\\" and io.popen then
-            local winDir = AUTORP_DIR:gsub("/", "\\")
-            local p = io.popen('cmd /c dir /b "' .. winDir .. '*.txt" 2>nul')
-            if p then
-                for fn in p:lines() do
-                    tryLoadFile(fn)
-                end
-                p:close()
-            end
-        end
-
-        -- 3. Jika ada file yang ditemukan, sinkronkan _index.txt
-        if #Mech.autoRpList > 0 then
-            saveAutoRpIndex()
-        else
-            local def = {
-                filename = "Repair Vehicle.txt",
-                name = "Repair Vehicle",
-                mainCmd = "reng",
-                delay = 1500,
-                sequence = "/me membuka kap mesin {vehicle} dan mengecek kondisinya.\n/me memperbaiki bagian {vehicle} dengan peralatan bengkel.\n/do Perbaikan pada {vehicle} selesai.",
-            }
-            if writeAutoRpFile(def) then
-                table.insert(Mech.autoRpList, def)
-                saveAutoRpIndex()
-            end
-        end
-
-        Mech.rpStatus = string.format("Terbaca: %d | %s", #Mech.autoRpList, AUTORP_DIR)
-        botNotify(string.format("{4DA6FF}[NekoHub Mech]{FFFFFF} AutoRP terbaca: %d | Path: %s", #Mech.autoRpList, AUTORP_DIR))
-
-        Mech.selectedRpIdx = (#Mech.autoRpList > 0) and 1 or 0
-        syncUiFromSelectedRp()
-    end
-
-    local function hasPlaceholder(seqText, def)
-        for _, label in ipairs(def.labels) do
-            if seqText:find("{" .. label .. "}", 1, true) then return true end
-        end
-        return false
-    end
-
-    local function getNextPlaceholder(seqText, choices)
-        for _, def in ipairs(PLACEHOLDER_DEFS) do
-            if not choices[def.key] and hasPlaceholder(seqText, def) then return def end
-        end
-        return nil
-    end
-
-    local function replacePlaceholders(text, choices)
-        local result = tostring(text):gsub("{vehicle}", getNearestVehicleName())
-        for _, def in ipairs(PLACEHOLDER_DEFS) do
-            local val = choices and choices[def.key]
-            if val then
-                for _, label in ipairs(def.labels) do
-                    result = result:gsub("{" .. label .. "}", val)
-                end
-            end
-        end
-        return result
-    end
-
-    local function executeRpSequence(seqText, delayMs, choices)
-        if not lua_thread or not sampSendChat then return end
-        local d = clamp(tonumber(delayMs) or 1500, 100, 10000)
-        lua_thread.create(function()
-            for line in tostring(seqText):gmatch("[^\r\n]+") do
-                local t = trim(line)
-                if t ~= "" then
-                    local out = replacePlaceholders(t, choices or {})
-                    pcall(sampSendChat, out)
-                    wait(d)
-                end
+            local data = ffi.new("NH_WIN32_FIND_DATAA")
+            local mask = nativePath(Logo.customDir .. "*")
+            local invalid = ffi.cast("void*", -1)
+            local h = ffi.C.FindFirstFileA(mask, data)
+            if h ~= nil and h ~= invalid then
+                scanMethod = "win32"
+                local guard = 0
+                repeat
+                    guard = guard + 1
+                    -- lewati direktori (FILE_ATTRIBUTE_DIRECTORY = 0x10)
+                    if bit and bit.band then
+                        if bit.band(tonumber(data.dwFileAttributes) or 0, 0x10) == 0 then
+                            recordEntry(ffi.string(data.cFileName))
+                        end
+                    else
+                        recordEntry(ffi.string(data.cFileName))
+                    end
+                until ffi.C.FindNextFileA(h, data) == 0 or guard >= 256
+                ffi.C.FindClose(h)
             end
         end)
     end
 
-    local function advanceRpPrompt()
-        if not Mech.pendingRp then Mech.pickerMode = nil; return end
-        local nextDef = getNextPlaceholder(Mech.pendingRp.rp.sequence, Mech.pendingRp.choices)
-        if nextDef then
-            Mech.pendingRp.currentDef = nextDef
-            Mech.pickerMode = "main"
-        else
-            local rp = Mech.pendingRp.rp
-            local choices = Mech.pendingRp.choices
-            Mech.pendingRp = nil
-            Mech.pickerMode = nil
-            executeRpSequence(rp.sequence, rp.delay, choices)
-        end
-    end
-
-    local function startRpPrompt(rp)
-        Mech.pendingRp = { rp = rp, choices = {}, currentDef = nil }
-        advanceRpPrompt()
-    end
-
-    -- ============================================================
-    -- KALKULATOR REPAIR & EKSPRESI
-    -- ============================================================
-    local function resolveRepairAlias(cmd)
-        if not cmd:match("^f[ebts]+$") then return nil end
-        local hasE = cmd:find("e", 1, true) ~= nil
-        local hasB = cmd:find("b", 1, true) ~= nil
-        local hasT = cmd:find("t", 1, true) ~= nil
-        local hasS = cmd:find("s", 1, true) ~= nil
-        local canonical = "f" .. (hasE and "e" or "") .. (hasB and "b" or "") .. (hasT and "t" or "") .. (hasS and "s" or "")
-        return canonical, hasE, hasB, hasT, hasS
-    end
-
-    local function evalAtom(token)
-        local t = trim(token):lower():gsub("^/+", "")
-        if t == "" then return nil, "Token kosong" end
-
-        local num = tonumber(t)
-        if num then
-            return { total = num, entries = {}, safe = {}, hasRepair = false }
-        end
-
-        local canonical, hasE, hasB, hasT, hasS = resolveRepairAlias(t)
-        if canonical then
-            if not Mech.serviceDetected then
-                return nil, "Belum baca dialog Mech Service"
-            end
-            local total = 0
-            local entries, safe = {}, {}
-            local function addPart(flag, label, price)
-                if not flag then return end
-                if price > 0 then
-                    total = total + price
-                    table.insert(entries, { name = label, price = price, isRepair = true })
-                else
-                    table.insert(safe, label)
+    -- Metode 2: LuaFileSystem (fallback Android / jika FFI tidak aktif)
+    if #found == 0 then
+        local okLfs, lfs = pcall(require, "lfs")
+        if okLfs and lfs and lfs.dir then
+            local cleanDir = Logo.customDir:gsub("[/\\]+$", "")
+            local okDir = pcall(function()
+                for entry in lfs.dir(cleanDir) do
+                    recordEntry(entry)
                 end
-            end
-            addPart(hasE, "engine", Mech.lastPriceEngine)
-            addPart(hasB, "body", Mech.lastPriceBody)
-            addPart(hasT, "tire", Mech.lastPriceTire)
-            addPart(hasS, "spray", Mech.lastPriceSpray)
-            return { total = total, entries = entries, safe = safe, hasRepair = (#entries > 0) }
+            end)
+            if okDir and #found > 0 then scanMethod = "lfs" end
         end
-
-        local svc = SERVICE_MAP[t]
-        if svc then
-            local p = tonumber(Mech.prices[svc.key]) or 0
-            return {
-                total = p,
-                entries = { { name = svc.name, price = p, isRepair = false } },
-                safe = {},
-                hasRepair = false,
-            }
-        end
-        return nil, "Command tidak dikenal: " .. t
     end
 
-    local function isMechExpression(lowerCmd)
-        local body = lowerCmd:gsub("^/+", "")
-        if body == "" or body:find("%s") then return false end
-        -- Token pertama harus berupa alias repair atau nama service
-        local first = body:match("^([a-z0-9]+)")
-        if not first then return false end
-        if not resolveRepairAlias(first) and not SERVICE_MAP[first] then return false end
-        -- Pastikan hanya berisi karakter ekspresi kalkulator
-        return body:match("^[a-z0-9%+%-%*%:%.]+$") ~= nil
+    -- Metode 3: Fallback ls HANYA untuk Android (JANGAN pakai dir/cmd di PC)
+    if #found == 0 and IS_ANDROID and io.popen then
+        local cleanDir = Logo.customDir:gsub("[/\\]+$", "")
+        local cmd = 'ls -1 "' .. cleanDir .. '" 2>/dev/null'
+        local okP, pipe = pcall(io.popen, cmd)
+        if okP and pipe then
+            pcall(function()
+                for line in pipe:lines() do
+                    recordEntry(line)
+                end
+                pipe:close()
+            end)
+            if #found > 0 then scanMethod = "ls" end
+        end
     end
 
-    local function evaluateExpression(expr)
-        local body = trim(expr):lower():gsub("^/+", "")
-        if body == "" then return nil, "Ekspresi kosong" end
+    table.sort(found, function(a, b) return a:lower() < b:lower() end)
+    Logo.files = found
+    Logo.lastScanAt = os.clock()
+    if #found > 0 then
+        Logo.statusText = string.format("Ditemukan %d gambar (%s)", #found, scanMethod)
+    elseif #rawNames > 0 then
+        local preview = table.concat(rawNames, ", ")
+        Logo.statusText = string.format("Ditolak %d (%s): %s", #rawNames, scanMethod, shortText(preview, 28))
+    else
+        Logo.statusText = "Folder custom kosong (" .. scanMethod .. ")"
+    end
+end
 
-        local tokens, ops = {}, {}
-        local pos = 1
-        while pos <= #body do
-            local opPos = body:find("[%+%-%*%:]", pos)
-            if opPos then
-                table.insert(tokens, body:sub(pos, opPos - 1))
-                table.insert(ops, body:sub(opPos, opPos))
-                pos = opPos + 1
-            else
-                table.insert(tokens, body:sub(pos))
-                break
-            end
-        end
+function Logo.getTextureForPath(path)
+    if not path or path == "" then return nil, "path kosong" end
+    local key = normalizePathSlash(path)
+    if Logo.texCache[key] then return Logo.texCache[key], Logo.errorCache[key] or "OK" end
+    if Logo.failedCache[key] then return nil, Logo.errorCache[key] or "gagal sebelumnya" end
 
-        local firstRes, err = evalAtom(tokens[1] or "")
-        if not firstRes then return nil, err end
-
-        local total = firstRes.total
-        local entries = firstRes.entries
-        local safe = firstRes.safe
-        local hasRepair = firstRes.hasRepair
-        local hadOperator = (#ops > 0)
-
-        for i = 1, #ops do
-            local op = ops[i]
-            local rhs, rErr = evalAtom(tokens[i + 1] or "")
-            if not rhs then return nil, rErr end
-            if op == "+" then
-                total = total + rhs.total
-                for _, e in ipairs(rhs.entries) do table.insert(entries, e) end
-                for _, s in ipairs(rhs.safe) do table.insert(safe, s) end
-                if rhs.hasRepair then hasRepair = true end
-            elseif op == "-" then
-                total = total - rhs.total
-            elseif op == "*" then
-                total = total * rhs.total
-            elseif op == ":" then
-                if math.abs(rhs.total) < 0.000001 then return nil, "Tidak bisa bagi 0" end
-                total = total / rhs.total
-            end
-        end
-
-        local displayTotal = hasRepair and math.ceil(total - 0.0000001) or total
-        local names = {}
-        for _, e in ipairs(entries) do table.insert(names, e.name) end
-        local safeTxt = (#safe > 0) and (table.concat(safe, " & ") .. "nya masih aman") or ""
-        local totalTxt = "$" .. fmtNum(displayTotal)
-
-        local msg
-        if not Mech.detailOutput[0] and math.abs(displayTotal) > 0.000001 then
-            msg = totalTxt .. (safeTxt ~= "" and (", " .. safeTxt) or "")
-        elseif #names == 0 then
-            msg = (safeTxt ~= "") and (table.concat(safe, " & ") .. " masih aman") or ("totalnya " .. totalTxt)
-        elseif hasRepair and not hadOperator and #names == 1 then
-            msg = "fix " .. names[1] .. " aja " .. totalTxt .. (safeTxt ~= "" and (", " .. safeTxt) or "")
-        elseif hasRepair then
-            msg = "fix " .. table.concat(names, ", ") .. " totalnya " .. totalTxt .. (safeTxt ~= "" and (", " .. safeTxt) or "")
-        else
-            msg = table.concat(names, ", ") .. (hadOperator and " totalnya " or " ") .. totalTxt .. (safeTxt ~= "" and (", " .. safeTxt) or "")
-        end
-
-        return msg, nil, displayTotal
+    local function fail(reason)
+        Logo.failedCache[key] = true
+        Logo.errorCache[key] = reason
+        return nil, reason
     end
 
-    local function handleMechCommand(cmdText, forceLocal)
-        local msg, err, totalVal = evaluateExpression(cmdText)
-        if not msg then
-            Mech.lastCalcResult = "ERR: " .. tostring(err)
-            botNotify("{FF5555}[NekoHub Mech]{FFFFFF} " .. tostring(err))
-            return false
+    local nPath = nativePath(key)
+    local hdr, size = detectImageHeader(nPath)
+    if hdr == "MISSING" then return fail("file tidak ada di disk") end
+    if hdr == "EMPTY" then return fail("file 0 byte") end
+
+    -- Attempt 1: CreateTextureFromFile
+    local fileErr = "no_file_api"
+    if imgui.CreateTextureFromFile then
+        local ok, tex = pcall(imgui.CreateTextureFromFile, nPath)
+        if ok and not isNullTex(tex) then
+            Logo.texCache[key] = tex
+            Logo.errorCache[key] = hdr .. " FILE OK (" .. tostring(size) .. "B)"
+            return tex, Logo.errorCache[key]
         end
-        Mech.lastCalcResult = msg
-        if totalVal and totalVal > 0 then
-            Mech.lastBillTotal = totalVal
-            Mech.lastBillLabel = msg
-            Mech.lastBillAt = os.time()
-        end
-        if (not forceLocal) and Mech.sendToChat[0] and sampSendChat then
-            pcall(sampSendChat, msg)
-        else
-            botNotify("{4DA6FF}[NekoHub Mech]{FFFFFF} " .. msg)
-        end
-        return false
+        fileErr = ok and ("NULL(" .. hdr .. "," .. tostring(size) .. "B)")
+            or ("err(" .. hdr .. "):" .. shortText(tostring(tex), 24))
     end
 
-    -- ============================================================
-    -- PARSING DIALOG MECH SERVICE (ONSHOWDIALOG + POLLING SA-MP ADDON)
-    -- ============================================================
-    local function parseMechServiceDialog(title, text)
-        local cleanTitle = stripColors(title or "")
-        local cleanText = stripColors(text or "")
-        if not cleanTitle:find("Mech Service", 1, true) and not cleanText:find("Engine Fix", 1, true) then
-            return false
+    -- Attempt 2: CreateTextureFromFileInMemory (bypass path quirks)
+    local memTex, memErr = tryCreateTextureFromMemory(nPath)
+    if memTex then
+        Logo.texCache[key] = memTex
+        Logo.errorCache[key] = hdr .. " MEM OK (" .. tostring(size) .. "B)"
+        return memTex, Logo.errorCache[key]
+    end
+
+    return fail(fileErr .. " | " .. tostring(memErr))
+end
+
+function Logo.getActiveLogo()
+    if Logo.selectedFile ~= "" then
+        local tex, info = Logo.getTextureForPath(Logo.customDir .. Logo.selectedFile)
+        if tex then
+            Logo.lastDebug = (Logo.lastDrawErr ~= "") and (info .. " | draw:" .. Logo.lastDrawErr) or info
+            return tex, "Custom: " .. Logo.selectedFile, "custom"
         end
-
-        local eComp, bComp, tComp, sComp = 0, 0, 0, 0
-        local found = false
-        for line in cleanText:gmatch("[^\r\n]+") do
-            if line:find("Engine Fix", 1, true) then
-                eComp = tonumber(line:match("(%d+)%s*Component")) or 0
-                found = true
-            elseif line:find("Body Fix", 1, true) then
-                bComp = tonumber(line:match("(%d+)%s*Component")) or 0
-                found = true
-            elseif line:find("Tire Fix", 1, true) then
-                tComp = tonumber(line:match("(%d+)%s*Component")) or 0
-                found = true
-            elseif line:find("Spray Car", 1, true) then
-                sComp = tonumber(line:match("(%d+)%s*Component")) or 0
-                found = true
-            end
+        local cErr = info
+        local dTex, dInfo = Logo.getTextureForPath(Logo.defaultPath)
+        if dTex then
+            Logo.lastDebug = "Custom gagal: " .. tostring(cErr)
+            return dTex, "Default Dev (custom gagal)", "default"
         end
+        Logo.lastDebug = "C:" .. tostring(cErr) .. " | D:" .. tostring(dInfo)
+        return nil, "Fallback NH (gagal muat)", "text"
+    end
+    local dTex, dInfo = Logo.getTextureForPath(Logo.defaultPath)
+    if dTex then
+        Logo.lastDebug = (Logo.lastDrawErr ~= "") and (dInfo .. " | draw:" .. Logo.lastDrawErr) or dInfo
+        return dTex, "Default Developer", "default"
+    end
+    Logo.lastDebug = "Dev: " .. tostring(dInfo)
+    return nil, "Fallback Teks (NH)", "text"
+end
 
-        if not found then return false end
-        Mech.lastCompEngine = eComp
-        Mech.lastCompBody = bComp
-        Mech.lastCompTire = tComp
-        Mech.lastCompSpray = sComp
-        Mech.serviceDetected = true
-        recalcLivePrices()
-
-        local info = string.format(
-            "{4DA6FF}[NekoHub Mech]{FFFFFF} Price check >> Engine: {55FF88}$%s%s(%s){FFFFFF} | Body: {55FF88}$%s%s(%s){FFFFFF} | Tire: {55FF88}$%s%s(%s){FFFFFF} | Spray: {55FF88}$%s%s(%s){FFFFFF}",
-            fmtNum(Mech.lastPriceEngine), fmtStockColorTag(eComp), fmtCompPair(eComp),
-            fmtNum(Mech.lastPriceBody), fmtStockColorTag(bComp), fmtCompPair(bComp),
-            fmtNum(Mech.lastPriceTire), fmtStockColorTag(tComp), fmtCompPair(tComp),
-            fmtNum(Mech.lastPriceSpray), fmtStockColorTag(sComp), fmtCompPair(sComp)
-        )
-        botNotify(info)
+function Logo.drawTexture(tex, px, py, w, h, rounding)
+    if not tex then return false end
+    local r = rounding or (6 * AL_DPI_SCALE)
+    local colWhite = colorU32(imgui.ImVec4(1, 1, 1, 1), 0xFFFFFFFF)
+    local lastErr = ""
+    local dl = imgui.GetWindowDrawList and imgui.GetWindowDrawList() or nil
+    if dl then
+        local p1 = imgui.ImVec2(px, py)
+        local p2 = imgui.ImVec2(px + w, py + h)
+        local uv0 = imgui.ImVec2(0, 0)
+        local uv1 = imgui.ImVec2(1, 1)
+        if dl.AddImageRounded and r > 0 then
+            local ok, err = pcall(function()
+                dl:AddImageRounded(tex, p1, p2, uv0, uv1, colWhite, r)
+            end)
+            if ok then Logo.lastDrawErr = ""; return true end
+            lastErr = shortText(tostring(err), 24)
+            local ok2 = pcall(function()
+                dl:AddImageRounded(tex, p1, p2, uv0, uv1, colWhite, r, 0xF)
+            end)
+            if ok2 then Logo.lastDrawErr = ""; return true end
+        end
+        if dl.AddImage then
+            local ok, err = pcall(function()
+                dl:AddImage(tex, p1, p2, uv0, uv1, colWhite)
+            end)
+            if ok then Logo.lastDrawErr = ""; return true end
+            lastErr = shortText(tostring(err), 24)
+        end
+    end
+    local okImg, errImg = pcall(function()
+        local saveX, saveY = imgui.GetCursorPosX(), imgui.GetCursorPosY()
+        imgui.SetCursorScreenPos(imgui.ImVec2(px, py))
+        imgui.Image(tex, imgui.ImVec2(w, h))
+        imgui.SetCursorPosX(saveX)
+        imgui.SetCursorPosY(saveY)
+    end)
+    if okImg then
+        Logo.lastDrawErr = ""
         return true
     end
+    Logo.lastDrawErr = (lastErr ~= "") and lastErr or shortText(tostring(errImg), 24)
+    return false
+end
 
-    function Mech.handleShowDialog(dialogId, style, title, button1, button2, text)
-        if not Mech.enabled then return nil end
-        local ok = parseMechServiceDialog(title, text)
-        if ok then
-            Mech.lastPollSig = tostring(title or "") .. "|" .. tostring(text or "")
+function Logo.drawPreviewBox(tex, boxSize, rounding)
+    local p = imgui.GetCursorScreenPos()
+    imgui.Dummy(imgui.ImVec2(boxSize, boxSize))
+    local dl = imgui.GetWindowDrawList and imgui.GetWindowDrawList() or nil
+    if dl and dl.AddRectFilled then
+        pcall(function()
+            dl:AddRectFilled(
+                p,
+                imgui.ImVec2(p.x + boxSize, p.y + boxSize),
+                colorU32(imgui.ImVec4(0.14, 0.14, 0.16, 1.0), 0xFF282524),
+                rounding or (6 * AL_DPI_SCALE)
+            )
+            dl:AddRect(
+                p,
+                imgui.ImVec2(p.x + boxSize, p.y + boxSize),
+                colorU32(COL.border, 0xFF3D3838),
+                rounding or (6 * AL_DPI_SCALE)
+            )
+        end)
+    end
+    if tex then
+        local pad = 2 * AL_DPI_SCALE
+        Logo.drawTexture(tex, p.x + pad, p.y + pad, boxSize - pad * 2, boxSize - pad * 2, math.max(2, (rounding or 6 * AL_DPI_SCALE) - pad))
+    elseif dl and dl.AddText then
+        pcall(function()
+            dl:AddText(
+                imgui.ImVec2(p.x + boxSize * 0.25, p.y + boxSize * 0.30),
+                colorU32(COL.text, 0xFFF0EDED),
+                "NH"
+            )
+        end)
+    end
+end
+
+local ctx = {
+    imgui = imgui,
+    ffi = ffi,
+    dpi = AL_DPI_SCALE,
+    modDir = modDir,
+    stripColors = stripColors,
+    trim = trim,
+    clamp = clamp,
+    shortText = shortText,
+    parseBoolStr = parseBoolStr,
+    parseIntClamped = parseIntClamped,
+    normalizeServerCmd = normalizeServerCmd,
+    resolveWorkFilePath = resolveWorkFilePath,
+    itemEditFinished = itemEditFinished,
+    drawSelectButton = drawSelectButton,
+    FISH_START_CMD = FISH_START_CMD,
+    FISH_LIST_CMD = FISH_LIST_CMD,
+    Math = Math,
+    Config = Config,
+    stopOtherDrive = function(who)
+        if who == "pilot" and Sweep and Sweep.enabled then Sweep.turnOff() end
+        if who == "sweep" and Pilot and Pilot.enabled then Pilot.turnOff() end
+    end,
+    isOtherDriveEnabled = function(who)
+        if who == "pilot" then return Sweep and Sweep.enabled or false end
+        if who == "sweep" then return Pilot and Pilot.enabled or false end
+        return false
+    end,
+    log = function(level, msg)
+        if Fish and Fish.writeLogThrottled then
+            Fish.writeLogThrottled("hub_" .. tostring(level), 3, level, msg)
         end
-        -- Selalu return nil agar dialog tetap tampil normal di layar
+    end,
+}
+
+local function loadModule(name)
+    local path = modDir .. name .. ".lua"
+    local chunk, err = loadfile(path)
+    if not chunk then
+        modErrors[name] = "Load err: " .. tostring(err)
         return nil
     end
-
-    function Mech.tick()
-        if not Mech.enabled then return end
-        local now = os.clock()
-        if (now - Mech.lastPollAt) < 0.25 then return end
-        Mech.lastPollAt = now
-
-        -- Polling dialog langsung (SA-MP Addon Bypass)
-        if not sampIsDialogActive then return end
-        local okAct, active = pcall(sampIsDialogActive)
-        if not okAct or not active then
-            Mech.lastPollSig = ""
-            return
-        end
-        local title, text = "", ""
-        if sampGetDialogCaption then
-            local okT, t = pcall(sampGetDialogCaption)
-            if okT and t then title = tostring(t) end
-        end
-        if sampGetDialogText then
-            local okX, x = pcall(sampGetDialogText)
-            if okX and x then text = tostring(x) end
-        end
-        local sig = title .. "|" .. text
-        if sig == Mech.lastPollSig or text == "" then return end
-        if parseMechServiceDialog(title, text) then
-            Mech.lastPollSig = sig
-        end
+    local ok, mod = pcall(chunk, ctx)
+    if not ok then
+        modErrors[name] = "Init err: " .. tostring(mod)
+        return nil
     end
-
-    -- ============================================================
-    -- AUTO-DETECT STOK COMPONENT DARI TEXTDRAW GRID /items
-    -- ============================================================
-    local function scanInventoryComponent()
-        local labelTd = nil
-        for _, td in pairs(Mech.invTds) do
-            if td.text and trim(td.text):lower() == "component" then
-                labelTd = td
-                break
-            end
+    if type(mod) == "function" then
+        local ok2, mod2 = pcall(mod, ctx)
+        if not ok2 then
+            modErrors[name] = "Init fn err: " .. tostring(mod2)
+            return nil
         end
-        if not labelTd then return false end
+        mod = mod2
+    end
+    if type(mod) ~= "table" then
+        modErrors[name] = "Return bukan table (" .. type(mod) .. ")"
+        return nil
+    end
+    modErrors[name] = nil
+    return mod
+end
 
-        -- Cari TextDraw angka terdekat di atas-kanan / atas label "Component"
-        local bestQty, bestScore = nil, 999999
-        for _, td in pairs(Mech.invTds) do
-            local t = trim(td.text or "")
-            if t:match("^%d+$") and td.x and td.y and labelTd.x and labelTd.y then
-                local dx = td.x - labelTd.x
-                local dy = labelTd.y - td.y
-                -- Dalam slot grid /items, angka qty ada di atas (dy > 0) dan dekat secara horizontal
-                if dy >= 4 and dy <= 95 and math.abs(dx) <= 65 then
-                    local score = math.sqrt((dx * dx) + (dy * dy))
-                    if score < bestScore then
-                        bestScore = score
-                        bestQty = tonumber(t)
-                    end
-                end
-            end
-        end
+Fish  = loadModule("fish")
+Sweep = loadModule("sweep")
+Pilot = loadModule("pilot")
+Mech  = loadModule("mech")
 
-        if bestQty ~= nil then
-            if (not Mech.ownedCompKnown) or Mech.ownedComp ~= bestQty then
-                Mech.ownedComp = bestQty
-                Mech.ownedCompBuf[0] = bestQty
-                Mech.ownedCompKnown = true
-                Mech.ownedCompUpdatedAt = os.date("%H:%M:%S")
-                if Config and Config.markDirty then Config.markDirty() end
-            end
+-- ============================================================
+-- AUTO-UPDATER LANGSUNG DARI PANEL (GITHUB - PC & ANDROID)
+-- ============================================================
+local Updater = {
+    REPO_RAW_BASE = (loaderEnv.repoRawBase and loaderEnv.repoRawBase ~= "")
+        and loaderEnv.repoRawBase
+        or "https://raw.githubusercontent.com/AzrielArtz/NekoHub/main/",
+    FILES = {
+        "nekohub/hub.lua",
+        "nekohub/fish.lua",
+        "nekohub/sweep.lua",
+        "nekohub/pilot.lua",
+        "nekohub/mech.lua",
+        "version.txt",
+    },
+    ASSETS = {
+        "nekohub/resource/logo.png",
+        "nekohub/resource/wheels/access.png",
+        "nekohub/resource/wheels/ahab.png",
+        "nekohub/resource/wheels/atomic.png",
+        "nekohub/resource/wheels/classic.png",
+        "nekohub/resource/wheels/cutter.png",
+        "nekohub/resource/wheels/dollar.png",
+        "nekohub/resource/wheels/grove.png",
+        "nekohub/resource/wheels/import.png",
+        "nekohub/resource/wheels/mega.png",
+        "nekohub/resource/wheels/offroad.png",
+        "nekohub/resource/wheels/rimshine.png",
+        "nekohub/resource/wheels/shadow.png",
+        "nekohub/resource/wheels/switch.png",
+        "nekohub/resource/wheels/trance.png",
+        "nekohub/resource/wheels/twist.png",
+        "nekohub/resource/wheels/virtual.png",
+        "nekohub/resource/wheels/wires.png",
+        "nekohub/resource/paintjobs/blade_0.png",
+        "nekohub/resource/paintjobs/blade_1.png",
+        "nekohub/resource/paintjobs/blade_2.png",
+        "nekohub/resource/paintjobs/broadway_0.png",
+        "nekohub/resource/paintjobs/broadway_1.png",
+        "nekohub/resource/paintjobs/camper_van_0.png",
+        "nekohub/resource/paintjobs/elegy_0.png",
+        "nekohub/resource/paintjobs/elegy_1.png",
+        "nekohub/resource/paintjobs/elegy_2.png",
+        "nekohub/resource/paintjobs/flash_0.png",
+        "nekohub/resource/paintjobs/flash_1.png",
+        "nekohub/resource/paintjobs/flash_2.png",
+        "nekohub/resource/paintjobs/jester_0.png",
+        "nekohub/resource/paintjobs/jester_1.png",
+        "nekohub/resource/paintjobs/jester_2.png",
+        "nekohub/resource/paintjobs/remington_0.png",
+        "nekohub/resource/paintjobs/remington_1.png",
+        "nekohub/resource/paintjobs/remington_2.png",
+        "nekohub/resource/paintjobs/savanna_0.png",
+        "nekohub/resource/paintjobs/savanna_1.png",
+        "nekohub/resource/paintjobs/savanna_2.png",
+        "nekohub/resource/paintjobs/slamvan_0.png",
+        "nekohub/resource/paintjobs/slamvan_1.png",
+        "nekohub/resource/paintjobs/slamvan_2.png",
+        "nekohub/resource/paintjobs/stratum_0.png",
+        "nekohub/resource/paintjobs/stratum_1.png",
+        "nekohub/resource/paintjobs/stratum_2.png",
+        "nekohub/resource/paintjobs/sultan_0.png",
+        "nekohub/resource/paintjobs/sultan_1.png",
+        "nekohub/resource/paintjobs/sultan_2.png",
+        "nekohub/resource/paintjobs/tornado_0.png",
+        "nekohub/resource/paintjobs/tornado_1.png",
+        "nekohub/resource/paintjobs/tornado_2.png",
+        "nekohub/resource/paintjobs/uranus_0.png",
+        "nekohub/resource/paintjobs/uranus_1.png",
+        "nekohub/resource/paintjobs/uranus_2.png",
+    },
+    busy = false,
+    statusText = "Siap cek update",
+    localVer = "-",
+    remoteVer = "-",
+    ok = true,
+}
+
+if Updater.REPO_RAW_BASE:sub(-1) ~= "/" then
+    Updater.REPO_RAW_BASE = Updater.REPO_RAW_BASE .. "/"
+end
+
+local function readTextFile(path)
+    local f = io.open(path, "r")
+    if not f then return nil end
+    local body = f:read("*a")
+    f:close()
+    if not body then return nil end
+    return trim(body:gsub("\r\n", "\n"):gsub("\r", "\n"))
+end
+
+local function extractHubVerFromText(text)
+    if not text then return "-" end
+    local v = text:match("hub_version%s*=%s*([^\r\n]+)")
+    if v then return formatVer(trim(v)) end
+    return shortText(text, 18)
+end
+
+local function safeReplaceFile(tmpPath, targetPath)
+    local check = io.open(targetPath, "rb")
+    if check then
+        check:close()
+        pcall(os.remove, targetPath)
+    end
+    local ok, err = os.rename(tmpPath, targetPath)
+    if ok then return true end
+    local fin = io.open(tmpPath, "rb")
+    if not fin then return false, err end
+    local data = fin:read("*a")
+    fin:close()
+    local fout = io.open(targetPath, "wb")
+    if not fout then return false, "gagal tulis file" end
+    fout:write(data)
+    fout:flush()
+    fout:close()
+    pcall(os.remove, tmpPath)
+    return true
+end
+
+local function downloadViaHttpLib(url, destPath)
+    local bustUrl = url .. "?t=" .. tostring(os.time()) .. "_" .. tostring(math.random(100, 999))
+
+    local okReq, requests = pcall(require, "requests")
+    if okReq and requests and requests.get then
+        local okGet, resp = pcall(requests.get, { url = bustUrl, timeout = 12 })
+        if okGet and resp and (resp.status_code == 200 or resp.status_code == nil) and resp.text and #resp.text > 0 then
+            local f = io.open(destPath, "wb")
+            if not f then return false, "gagal tulis file" end
+            f:write(resp.text)
+            f:flush()
+            f:close()
             return true
         end
+    end
+
+    local okHttps, https = pcall(require, "ssl.https")
+    if okHttps and https and https.request then
+        local body, code = https.request(bustUrl)
+        if body and #body > 0 and (code == 200 or code == nil) then
+            local f = io.open(destPath, "wb")
+            if not f then return false, "gagal tulis file" end
+            f:write(body)
+            f:flush()
+            f:close()
+            return true
+        end
+        return false, "https err: " .. tostring(code)
+    end
+
+    return false, "no downloader (PC/Android)"
+end
+
+local function downloadBlockingInThread(url, destPath, timeoutSec)
+    ensureParentDir(destPath)
+    pcall(os.remove, destPath)
+
+    if not downloadUrlToFile then
+        return downloadViaHttpLib(url, destPath)
+    end
+
+    local targetPath = nativePath(destPath)
+
+    local done, success = false, false
+    local bustUrl = url .. "?t=" .. tostring(os.time()) .. "_" .. tostring(math.random(100, 999))
+    local okCall = pcall(downloadUrlToFile, bustUrl, targetPath, function(id, status)
+        if status == 6 then
+            success = true
+            done = true
+        end
+    end)
+    if not okCall then
+        return downloadViaHttpLib(url, destPath)
+    end
+
+    local deadline = os.clock() + (timeoutSec or 15)
+    while not done and os.clock() < deadline do
+        wait(100)
+    end
+    if not done then
+        return false, "timeout"
+    end
+
+    for _ = 1, 8 do
+        wait(100)
+        local f = io.open(targetPath, "rb")
+        if f then
+            local size = f:seek("end") or 0
+            f:close()
+            if size > 0 then
+                return success, success and nil or "failed"
+            end
+        end
+    end
+
+    return false, "file tidak terbuat"
+end
+
+Updater.localVer = readTextFile(resolveWorkFilePath("version.txt")) or "-"
+
+function Updater.checkAndUpdate()
+    if Updater.busy then return end
+    Updater.busy = true
+    Updater.ok = true
+    Updater.statusText = "Mengecek version.txt..."
+
+    lua_thread.create(function()
+        Updater.localVer = readTextFile(resolveWorkFilePath("version.txt")) or "-"
+
+        local tmpVer = resolveWorkFilePath("nekohub/_remote_version.tmp")
+        local okVer, errVer = downloadBlockingInThread(Updater.REPO_RAW_BASE .. "version.txt", tmpVer, 12)
+        if not okVer then
+            pcall(os.remove, tmpVer)
+            Updater.busy = false
+            Updater.ok = false
+            Updater.statusText = "Gagal cek: " .. shortText(errVer or "offline", 28)
+            return
+        end
+
+        local remote = readTextFile(tmpVer)
+        pcall(os.remove, tmpVer)
+        if not remote or remote == "" then
+            Updater.busy = false
+            Updater.ok = false
+            Updater.statusText = "version.txt kosong/gagal dibaca"
+            return
+        end
+
+        Updater.remoteVer = extractHubVerFromText(remote)
+        local needCodeUpdate = (remote ~= Updater.localVer)
+
+        local queue = {}
+        if needCodeUpdate then
+            for _, rel in ipairs(Updater.FILES) do
+                table.insert(queue, { rel = rel, isAsset = false })
+            end
+        end
+
+        local missingAssets = 0
+        for _, rel in ipairs(Updater.ASSETS) do
+            if not fileExistsBinary(resolveWorkFilePath(rel)) then
+                table.insert(queue, { rel = rel, isAsset = true })
+                missingAssets = missingAssets + 1
+            end
+        end
+
+        if #queue == 0 then
+            Updater.busy = false
+            Updater.ok = true
+            Updater.statusText = "Sudah terbaru & PNG lengkap!"
+            return
+        end
+
+        if missingAssets > 0 then
+            ensureDir(resolveWorkFilePath("nekohub/resource"))
+            ensureDir(resolveWorkFilePath("nekohub/resource/wheels"))
+            ensureDir(resolveWorkFilePath("nekohub/resource/paintjobs"))
+        end
+
+        wait(350)
+
+        local total = #queue
+        for idx, item in ipairs(queue) do
+            local rel = item.rel
+            Updater.statusText = string.format("Download (%d/%d): %s", idx, total, rel)
+            local dest = resolveWorkFilePath(rel)
+            local tmpDest = dest .. ".tmp"
+
+            local okF, errF = downloadBlockingInThread(Updater.REPO_RAW_BASE .. rel, tmpDest, 15)
+            if not okF then
+                pcall(os.remove, tmpDest)
+                Updater.busy = false
+                Updater.ok = false
+                Updater.statusText = "Gagal download " .. rel
+                sampAddChatMessage("[NekoHub] Gagal update " .. rel .. ": " .. tostring(errF), 0xFF5555)
+                return
+            end
+
+            local okRep, errRep = safeReplaceFile(tmpDest, dest)
+            if not okRep then
+                pcall(os.remove, tmpDest)
+                Updater.busy = false
+                Updater.ok = false
+                Updater.statusText = "Gagal replace " .. rel
+                sampAddChatMessage("[NekoHub] Gagal timpa " .. rel .. ": " .. tostring(errRep), 0xFF5555)
+                return
+            end
+
+            wait(item.isAsset and 100 or 350)
+        end
+
+        Updater.busy = false
+        Updater.ok = true
+        Updater.localVer = remote
+        Updater.statusText = "Update selesai! Reloading..."
+        if needCodeUpdate and missingAssets > 0 then
+            sampAddChatMessage(string.format("[NekoHub] Update & %d PNG selesai! Reloading script...", missingAssets), 0x55FF88)
+        elseif missingAssets > 0 then
+            sampAddChatMessage(string.format("[NekoHub] %d PNG selesai diunduh! Reloading script...", missingAssets), 0x55FF88)
+        else
+            sampAddChatMessage("[NekoHub] Update berhasil dari GitHub! Reloading script...", 0x55FF88)
+        end
+        pcall(Config.flush)
+        wait(800)
+        if thisScript then
+            thisScript():reload()
+        end
+    end)
+end
+
+-- ============================================================
+-- KONFIGURASI TERPUSAT (MODUL MENYUMBANG BARIS MASING-MASING)
+-- ============================================================
+function Config.resolvePath()
+    if Config.activePath then return Config.activePath end
+    Config.activePath = resolveWorkFilePath(Config.FILE_NAME)
+    return Config.activePath
+end
+
+function Config.serialize()
+    local lines = {
+        "# NekoHub Modular - Auto-Saved Config",
+        "# Status ON/OFF bot tidak disimpan (default OFF saat load)",
+        "antiafk_autocmd = " .. (AntiAfk.autoCmd[0] and "true" or "false"),
+        "antiafk_automove = " .. (AntiAfk.autoMove[0] and "true" or "false"),
+        "antiafk_interval = " .. tostring(clamp(AntiAfk.interval[0], 15, 300)),
+        "antiafk_duration = " .. tostring(clamp(AntiAfk.duration[0], 150, 800)),
+        "hub_hotkey_vk = " .. tostring(clamp(tonumber(Hotkey.vk) or Hotkey.DEFAULT_VK, 0, 255)),
+        "hub_hotkey_mode = " .. ((Hotkey.mode == "minimize") and "minimize" or "close"),
+        "logo_custom_file = " .. tostring(Logo.selectedFile or ""),
+        "logo_size = " .. tostring(clamp(Logo.size[0], 44, 96)),
+    }
+    for _, mod in ipairs({ Fish, Sweep, Pilot, Mech }) do
+        if mod and mod.getConfigLines then
+            local ok, ml = pcall(mod.getConfigLines)
+            if ok and type(ml) == "table" then
+                for _, l in ipairs(ml) do table.insert(lines, l) end
+            end
+        end
+    end
+    return table.concat(lines, "\n") .. "\n"
+end
+
+function Config.writeFile(content)
+    local path = Config.resolvePath()
+    local f, err = io.open(path, "w")
+    if not f and path ~= Config.FILE_NAME then
+        f, err = io.open(Config.FILE_NAME, "w")
+        if f then Config.activePath = Config.FILE_NAME end
+    end
+    if not f then
+        Config.saveOk = false
+        Config.statusText = "Gagal simpan: " .. shortText(tostring(err or "io err"), 28)
         return false
     end
+    local okWrite = pcall(function() f:write(content) f:flush() end)
+    pcall(function() f:close() end)
+    if not okWrite then
+        Config.saveOk = false
+        Config.statusText = "Gagal tulis config"
+        return false
+    end
+    Config.lastSavedBody = content
+    Config.saveCount = Config.saveCount + 1
+    Config.saveOk = true
+    Config.dirty = false
+    Config.statusText = "Tersimpan (" .. os.date("%H:%M:%S") .. ")"
+    return true
+end
 
-    function Mech.onShowTextDraw(id, data)
-        if not Mech.enabled or not data or not data.text then return end
-        local clean = stripColors(tostring(data.text))
-        local px = (data.position and tonumber(data.position.x)) or 0
-        local py = (data.position and tonumber(data.position.y)) or 0
-        Mech.invTds[id] = { text = clean, x = px, y = py }
-        local low = trim(clean):lower()
-        if low == "component" or low:match("^%d+$") then
-            scanInventoryComponent()
+function Config.markDirty()
+    Config.dirty = true
+    Config.dirtyAt = os.clock()
+end
+
+function Config.saveNow(force)
+    local body = Config.serialize()
+    if (not force) and body == Config.lastSavedBody then
+        Config.dirty = false
+        return true
+    end
+    return Config.writeFile(body)
+end
+
+function Config.flush()
+    local body = Config.serialize()
+    if body ~= Config.lastSavedBody or Config.dirty then
+        return Config.writeFile(body)
+    end
+    return true
+end
+
+function Config.tick()
+    local now = os.clock()
+    if Config.dirty then
+        if (now - Config.dirtyAt) >= Config.SAVE_DEBOUNCE_SEC then
+            Config.saveNow(false)
+            Config.lastCheckAt = now
         end
+        return
+    end
+    if (now - Config.lastCheckAt) >= Config.CHECK_INTERVAL_SEC then
+        Config.lastCheckAt = now
+        local body = Config.serialize()
+        if body ~= Config.lastSavedBody then Config.writeFile(body) end
+    end
+end
+
+function Config.load()
+    local path = Config.resolvePath()
+    local f = io.open(path, "r")
+    if not f and path ~= Config.FILE_NAME then
+        f = io.open(Config.FILE_NAME, "r")
+        if f then Config.activePath = Config.FILE_NAME end
+    end
+    if not f then
+        Config.saveNow(true)
+        Config.statusText = "Default baru dibuat"
+        return
+    end
+    local parsed = {}
+    pcall(function()
+        for line in f:lines() do
+            local t = trim(tostring(line):gsub("\r$", ""))
+            if t ~= "" and t:sub(1, 1) ~= "#" then
+                local k, v = t:match("^([%w_]+)%s*=%s*(.*)$")
+                if k then parsed[k] = trim(v) end
+            end
+        end
+    end)
+    pcall(function() f:close() end)
+
+    if parsed.antiafk_autocmd ~= nil then
+        AntiAfk.autoCmd[0] = parseBoolStr(parsed.antiafk_autocmd, true)
+    end
+    if parsed.antiafk_automove ~= nil then
+        AntiAfk.autoMove[0] = parseBoolStr(parsed.antiafk_automove, false)
+    end
+    if parsed.antiafk_interval then
+        AntiAfk.interval[0] = parseIntClamped(parsed.antiafk_interval, 60, 15, 300)
+    end
+    if parsed.antiafk_duration then
+        AntiAfk.duration[0] = parseIntClamped(parsed.antiafk_duration, 300, 150, 800)
+    end
+    if parsed.hub_hotkey_vk ~= nil then
+        Hotkey.vk = parseIntClamped(parsed.hub_hotkey_vk, Hotkey.DEFAULT_VK, 0, 255)
+    end
+    if parsed.hub_hotkey_mode ~= nil then
+        local m = parsed.hub_hotkey_mode:lower()
+        Hotkey.mode = (m == "minimize") and "minimize" or "close"
+    end
+    if parsed.logo_custom_file ~= nil then
+        Logo.selectedFile = sanitizeFileName(parsed.logo_custom_file)
+    end
+    if parsed.logo_size ~= nil then
+        Logo.size[0] = parseIntClamped(parsed.logo_size, 54, 44, 96)
     end
 
-    function Mech.onTextDrawSetString(id, text)
-        if not Mech.enabled or text == nil then return end
-        local clean = stripColors(tostring(text))
-        local entry = Mech.invTds[id]
-        if entry then
-            entry.text = clean
+    for _, mod in ipairs({ Fish, Sweep, Pilot, Mech }) do
+        if mod and mod.loadConfig then pcall(mod.loadConfig, parsed) end
+    end
+    Config.lastSavedBody = Config.serialize()
+    Config.saveOk = true
+    Config.statusText = "Dimuat dari config"
+end
+
+function Config.resetDefaults()
+    AntiAfk.autoCmd[0] = true
+    AntiAfk.autoMove[0] = false
+    AntiAfk.interval[0] = 60
+    AntiAfk.duration[0] = 300
+    Hotkey.recording = false
+    Hotkey.vk = Hotkey.DEFAULT_VK
+    Hotkey.mode = "close"
+    Hotkey.statusText = "Direset ke [" .. Hotkey.getKeyName(Hotkey.vk) .. "]"
+    Logo.selectedFile = ""
+    Logo.size[0] = 54
+    for _, mod in ipairs({ Fish, Sweep, Pilot, Mech }) do
+        if mod and mod.resetConfig then pcall(mod.resetConfig) end
+    end
+    Config.resetConfirmUntil = 0
+    if Config.saveNow(true) then Config.statusText = "Direset ke default" end
+end
+
+local function stopAllModules()
+    if Fish then Fish.turnOff() end
+    if Sweep then Sweep.turnOff() end
+    if Pilot then Pilot.turnOff("Dihentikan (Matikan Semua)") end
+    if Mech then Mech.turnOff() end
+    AntiAfk.turnOff()
+end
+
+local function countActiveModules()
+    local n = 0
+    if Fish and Fish.enabled then n = n + 1 end
+    if Sweep and Sweep.enabled then n = n + 1 end
+    if Pilot and Pilot.enabled then n = n + 1 end
+    if Mech and Mech.enabled then n = n + 1 end
+    if AntiAfk.enabled[0] then n = n + 1 end
+    return n
+end
+
+-- ============================================================
+-- DASHBOARD HOME (MINIMALIS GRID 2x2)
+-- ============================================================
+local function drawHomeTab()
+    imgui.TextColored(COL.text, "DASHBOARD")
+    imgui.TextDisabled("Ringkasan status modul. Pilih dari sidebar kiri untuk pengaturan lengkap.")
+    imgui.Spacing()
+
+    local availW = imgui.GetContentRegionAvail().x
+    local gap = 8 * AL_DPI_SCALE
+    local cardW = (availW - gap) / 2
+    local cardH = 114 * AL_DPI_SCALE
+
+    local function drawCard(name, title, mod, pageIdx, line1, line2, idPrefix)
+        imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
+        imgui.BeginChild("##card_" .. idPrefix, imgui.ImVec2(cardW, cardH), true, imgui.WindowFlags.NoScrollbar)
+        imgui.TextColored(COL.text, title)
+        imgui.SameLine()
+        if mod then
+            imgui.TextColored(mod.enabled and COL.on or COL.off, mod.enabled and "●" or "○")
+            imgui.TextDisabled(shortText(line1, 32))
+            imgui.TextDisabled(shortText(line2, 32))
+            imgui.Spacing()
+            local innerW = imgui.GetContentRegionAvail().x
+            local bw = (innerW - 6 * AL_DPI_SCALE) / 2
+            if drawSelectButton(mod.enabled and ("OFF##t_" .. idPrefix) or ("ON##t_" .. idPrefix), mod.enabled, bw, 32) then
+                mod.toggle()
+            end
+            imgui.SameLine()
+            if imgui.Button("OPEN##o_" .. idPrefix, imgui.ImVec2(bw, 32 * AL_DPI_SCALE)) then
+                activePage = pageIdx
+            end
         else
-            Mech.invTds[id] = { text = clean, x = 0, y = 0 }
+            imgui.TextColored(COL.err, "● ERR")
+            imgui.TextDisabled(shortText(modErrors[name] or "Gagal dimuat", 28))
         end
-        local low = trim(clean):lower()
-        if low == "component" or low:match("^%d+$") then
-            scanInventoryComponent()
-        end
+        imgui.EndChild()
+        imgui.PopStyleColor(1)
     end
 
-    function Mech.onTextDrawHide(id)
-        if Mech.invTds[id] then
-            Mech.invTds[id] = nil
-        end
+    drawCard("fish", "FISH " .. formatVer(VERSIONS.fish), Fish, 1,
+        Fish and ("Huruf: " .. (Fish.currentLetter or "-") .. " | Sent: " .. tostring(Fish.sentCount)) or "-",
+        Fish and ("Release: " .. (Fish.autoRelease[0] and ("<" .. tostring(Fish.minWeight[0]) .. "kg") or "OFF")) or "-",
+        "f")
+    imgui.SameLine(0, gap)
+    drawCard("sweep", "SWEEP " .. formatVer(VERSIONS.sweep), Sweep, 2,
+        Sweep and ("CP: " .. tostring(Sweep.cpCompleted) .. " | " .. tostring(Sweep.currentSpeedKmh) .. " km/h") or "-",
+        Sweep and ("Jarak: " .. string.format("%.1f m", Sweep.currentDist)) or "-",
+        "s")
+
+    imgui.Spacing()
+
+    drawCard("pilot", "PILOT " .. formatVer(VERSIONS.pilot), Pilot, 3,
+        Pilot and ("Target: " .. tostring(Pilot.lastTargetSource)) or "-",
+        Pilot and string.format("%.1f m | %d km/h", Pilot.currentDist, Pilot.currentSpeedKmh) or "-",
+        "p")
+    imgui.SameLine(0, gap)
+    drawCard("mech", "MECH " .. formatVer(VERSIONS.mech), Mech, 4,
+        Mech and ("Calc: " .. shortText(Mech.lastCalcResult, 18)) or "-",
+        Mech and string.format("Log: %d Comp | %d Mat", Mech.totalLoggedComp, Mech.totalLoggedMat) or "-",
+        "m")
+
+    imgui.Spacing()
+
+    -- Kartu ringkas Anti-AFK
+    imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
+    imgui.BeginChild("##card_home_afk", imgui.ImVec2(-1, 78 * AL_DPI_SCALE), true, imgui.WindowFlags.NoScrollbar)
+    imgui.TextColored(COL.text, "ANTI-AFK")
+    imgui.SameLine()
+    imgui.TextColored(AntiAfk.enabled[0] and COL.on or COL.off, AntiAfk.enabled[0] and "● ACTIVE" or "○ OFF")
+    imgui.SameLine(math.max(180 * AL_DPI_SCALE, imgui.GetWindowWidth() - 150 * AL_DPI_SCALE))
+    if drawSelectButton(AntiAfk.enabled[0] and "OFF##h_afk" or "ON##h_afk", AntiAfk.enabled[0], 64 * AL_DPI_SCALE, 30) then
+        AntiAfk.enabled[0] = not AntiAfk.enabled[0]
+        AntiAfk.statusText = AntiAfk.enabled[0] and "Standby menunggu AFK" or "Nonaktif"
     end
-
-    -- ============================================================
-    -- EVENT HOOKS: SERVER MESSAGE, COMMAND, CHAT
-    -- ============================================================
-    function Mech.onServerMessage(color, text)
-        if not Mech.enabled then return end
-        local clean = stripColors(text or "")
-
-        -- Deteksi pembayaran pelanggan: "[PAY] Pierce Chambers has sent you $357.00"
-        local paySender, payAmtStr = clean:match("^%s*%[PAY%]%s+(.+)%s+has sent you%s+%$([%d,]+%.?%d*)")
-        if paySender and payAmtStr and Mech.payNotifyEnabled[0] then
-            local amt = tonumber((payAmtStr:gsub(",", ""))) or 0
-            if amt > 0 and Mech.lastBillTotal > 0 then
-                showPaymentToast(amt, Mech.lastBillTotal, trim(paySender))
-            elseif amt > 0 then
-                botNotify(string.format("{55FF88}[PAY]{FFFFFF} %s mengirim {55FF88}$%s{FFFFFF} (belum ada tagihan aktif)", trim(paySender), fmtNum(amt)))
-            end
-        end
-
-        local checkedVeh = clean:match("%[Mechanic%]%s*You're now starts checking%s+(.+)$")
-            or clean:match("%[Mechanic%]%s*Your%s+(.-)%s+is on process checked")
-        if checkedVeh then
-            checkedVeh = trim(checkedVeh)
-            if checkedVeh ~= "" then
-                Mech.lastVehicleName = checkedVeh
-            end
-        end
-
-        if not clean:match("^%s*%[Workshop%]") then return end
-
-        if clean:find("You've used", 1, true) and clean:find("component", 1, true) and clean:find("from Workshop", 1, true) then
-            local val = tonumber(clean:match("(%d+)%s*component"))
-            if val and val > 0 then
-                -- Otomatis kurangi stok dimiliki jika sudah diketahui dari /items
-                if Mech.ownedCompKnown then
-                    Mech.ownedComp = math.max(0, Mech.ownedComp - val)
-                    Mech.ownedCompBuf[0] = Mech.ownedComp
-                    Mech.ownedCompUpdatedAt = os.date("%H:%M:%S")
-                    if Config and Config.markDirty then Config.markDirty() end
-                end
-                if Mech.autoLogComp[0] then
-                    Mech.totalLoggedComp = Mech.totalLoggedComp + val
-                    table.insert(Mech.historyLog, string.format("[%s] Used: %d components", os.date("%H:%M:%S"), val))
-                    Mech.logsDirty = true
-                    saveLogs()
-                    botNotify("{4DA6FF}[NekoHub Mech]{FFFFFF} Auto-log: +" .. val .. " components")
-                end
-            end
-        end
-
-        if Mech.autoLogMat[0] and clean:find("You've used", 1, true) and clean:find("material", 1, true) and clean:find("from Workshop", 1, true) then
-            local val = tonumber(clean:match("(%d+)%s*material"))
-            if val and val > 0 then
-                Mech.totalLoggedMat = Mech.totalLoggedMat + val
-                table.insert(Mech.historyLog, string.format("[%s] Used: %d materials", os.date("%H:%M:%S"), val))
-                Mech.logsDirty = true
-                saveLogs()
-                botNotify("{4DA6FF}[NekoHub Mech]{FFFFFF} Auto-log: +" .. val .. " materials")
-            end
-        end
+    imgui.SameLine()
+    if imgui.Button("SET##h_afk_o", imgui.ImVec2(64 * AL_DPI_SCALE, 30 * AL_DPI_SCALE)) then
+        activePage = 5
     end
+    imgui.TextDisabled("Status: " .. tostring(AntiAfk.statusText) .. " | Kode: " .. tostring(AntiAfk.lastCode))
+    imgui.EndChild()
+    imgui.PopStyleColor(1)
+end
 
-    function Mech.onSendCommand(command)
-        if not Mech.enabled then return end
-        local clean = trim(command or ""):lower()
-        if clean:sub(1, 1) ~= "/" then clean = "/" .. clean end
-        if isMechExpression(clean) then
-            return handleMechCommand(clean, false)
-        end
-    end
+-- ============================================================
+-- MENU SETTING (SHORTCUT PC, LOGO CUSTOM, ANTI-AFK, CONFIG, UPDATE)
+-- ============================================================
+local function drawSettingTab()
+    imgui.TextColored(COL.text, "SETTING & UTILITAS")
+    imgui.TextDisabled("Shortcut PC, logo mengambang, Anti-AFK, config, dan update GitHub.")
+    imgui.Spacing()
 
-    function Mech.onSendChat(text)
-        if not Mech.enabled then return end
-        local msg = trim(text or "")
-        if msg == "" then return end
-        for _, rp in ipairs(Mech.autoRpList) do
-            if rp.mainCmd ~= "" and msg == rp.mainCmd then
-                local needsPrompt = false
-                for _, def in ipairs(PLACEHOLDER_DEFS) do
-                    if hasPlaceholder(rp.sequence, def) then needsPrompt = true; break end
-                end
-                if needsPrompt then
-                    startRpPrompt(rp)
-                    botNotify("{4DA6FF}[NekoHub Mech]{FFFFFF} Buka tab MECH > AUTORP untuk memilih placeholder.")
-                else
-                    executeRpSequence(rp.sequence, rp.delay, {})
-                end
-                return false
-            end
-        end
-    end
-
-    -- ============================================================
-    -- TEXTURE LOADER AMAN (LAZY, TANPA CRASH JIKA PNG HILANG)
-    -- ============================================================
-    local function ensureTexturesLoaded()
-        if Mech.texturesLoaded then return end
-        Mech.texturesLoaded = true
-        if not imgui.CreateTextureFromFile then return end
-
-        for _, w in ipairs(WHEELS) do
-            local p = RES_WHEELS_DIR .. w.file
-            if fileExists(p) then
-                local ok, tex = pcall(imgui.CreateTextureFromFile, p)
-                w.texture = ok and tex or nil
-            else
-                w.texture = nil
-            end
-        end
-        for _, car in ipairs(PAINTJOB_CARS) do
-            car.textures = {}
-            local slug = car.name:lower():gsub(" ", "_")
-            for _, pid in ipairs(car.pjs) do
-                local p = RES_PJ_DIR .. slug .. "_" .. pid .. ".png"
-                if fileExists(p) then
-                    local ok, tex = pcall(imgui.CreateTextureFromFile, p)
-                    car.textures[pid] = ok and tex or nil
-                else
-                    car.textures[pid] = nil
-                end
-            end
-        end
-    end
-
-    -- ============================================================
-    -- UI NATIVE NEKOHUB (6 SUB-TAB, TANPA MONKEY-PATCH GLOBAL)
-    -- ============================================================
-    local function drawRepairTab()
-        imgui.TextColored(imgui.ImVec4(1.0, 0.38, 0.68, 1.0), "KALKULATOR & PRICE CHECK")
-        imgui.Checkbox("Kirim hasil /fe /fb /ft /fs ke chat##m_sc", Mech.sendToChat)
-        if itemEditFinished() then Config.markDirty() end
-        imgui.Checkbox("Tampilkan detail teks (OFF = hanya $total)##m_do", Mech.detailOutput)
-        if itemEditFinished() then Config.markDirty() end
-        imgui.Checkbox("Notifikasi lokal pembayaran [PAY]##m_pn", Mech.payNotifyEnabled)
-        if itemEditFinished() then Config.markDirty() end
-
-        imgui.Separator()
-        -- Stok komponen dimiliki (auto-detect dari /items TextDraw grid)
-        local stockLabel = Mech.ownedCompKnown
-            and string.format("Stok Comp: %d (update: %s)", Mech.ownedComp, Mech.ownedCompUpdatedAt)
-            or "Stok Comp: belum terbaca (buka /items)"
+    -- ===== SHORTCUT PC =====
+    local hkCardH = CAN_USE_HOTKEY and (222 * AL_DPI_SCALE) or (86 * AL_DPI_SCALE)
+    imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
+    imgui.BeginChild("##card_hotkey", imgui.ImVec2(-1, hkCardH), true)
+    imgui.TextColored(COL.text, "SHORTCUT PC (OPEN / HIDE)")
+    if CAN_USE_HOTKEY then
+        imgui.SameLine()
         imgui.TextColored(
-            Mech.ownedCompKnown and imgui.ImVec4(0.45, 0.90, 1.0, 1.0) or imgui.ImVec4(1.0, 0.85, 0.28, 1.0),
-            stockLabel
+            Hotkey.recording and COL.warn or ((Hotkey.vk > 0) and COL.on or COL.off),
+            Hotkey.recording and "● MEREKAM" or ((Hotkey.vk > 0) and ("[" .. Hotkey.getKeyName(Hotkey.vk) .. "]") or "○ OFF")
         )
-        imgui.SetNextItemWidth(115 * AL_DPI_SCALE)
-        if imgui.InputInt("##m_owned_in", Mech.ownedCompBuf) then
-            local v = math.max(0, Mech.ownedCompBuf[0])
-            Mech.ownedCompBuf[0] = v
-            Mech.ownedComp = v
-            Mech.ownedCompKnown = true
-            Mech.ownedCompUpdatedAt = "manual"
-            if Config and Config.markDirty then Config.markDirty() end
-        end
-        imgui.SameLine()
-        if imgui.Button("CEK /items##m_chk_items", imgui.ImVec2(-1, 0)) then
-            if sampSendChat then pcall(sampSendChat, "/items") end
-        end
-
         imgui.Separator()
-        if Mech.serviceDetected then
-            local function drawPartRow(label, price, compNeed)
-                local col = stockImColor(compNeed)
-                local warn = (Mech.ownedCompKnown and Mech.ownedComp < compNeed) and string.format("  [KURANG %d]", compNeed - Mech.ownedComp) or ""
-                imgui.TextColored(col, string.format("%s: $%s (%s)%s", label, fmtNum(price), fmtCompPair(compNeed), warn))
+
+        imgui.TextDisabled(tostring(Hotkey.statusText))
+        local bw = (imgui.GetContentRegionAvail().x - 8 * AL_DPI_SCALE) / 2
+        if Hotkey.recording then
+            if drawSelectButton("BATAL (ESC)##hk_cancel", true, bw, 34) then
+                Hotkey.cancelRecord()
             end
-            drawPartRow("Engine", Mech.lastPriceEngine, Mech.lastCompEngine)
-            drawPartRow("Body  ", Mech.lastPriceBody, Mech.lastCompBody)
-            drawPartRow("Tire  ", Mech.lastPriceTire, Mech.lastCompTire)
-            drawPartRow("Spray ", Mech.lastPriceSpray, Mech.lastCompSpray)
-            local totalNeed = Mech.lastCompEngine + Mech.lastCompBody + Mech.lastCompTire + Mech.lastCompSpray
-            drawPartRow("TOTAL ", Mech.lastPriceEngine + Mech.lastPriceBody + Mech.lastPriceTire + Mech.lastPriceSpray, totalNeed)
         else
-            imgui.TextDisabled("Belum ada dialog Mech Service terbaca.")
-        end
-
-        imgui.Spacing()
-        local sp = imgui.GetStyle().ItemSpacing.x
-        local bw = (imgui.GetContentRegionAvail().x - sp * 3) / 4
-        if imgui.Button("/fe##m_fe", imgui.ImVec2(bw, 26 * AL_DPI_SCALE)) then handleMechCommand("/fe", false) end
-        imgui.SameLine()
-        if imgui.Button("/fb##m_fb", imgui.ImVec2(bw, 26 * AL_DPI_SCALE)) then handleMechCommand("/fb", false) end
-        imgui.SameLine()
-        if imgui.Button("/ft##m_ft", imgui.ImVec2(bw, 26 * AL_DPI_SCALE)) then handleMechCommand("/ft", false) end
-        imgui.SameLine()
-        if imgui.Button("/fs##m_fs", imgui.ImVec2(bw, 26 * AL_DPI_SCALE)) then handleMechCommand("/fs", false) end
-
-        local bw2 = (imgui.GetContentRegionAvail().x - sp * 3) / 4
-        if imgui.Button("/feb##m_feb", imgui.ImVec2(bw2, 26 * AL_DPI_SCALE)) then handleMechCommand("/feb", false) end
-        imgui.SameLine()
-        if imgui.Button("/fet##m_fet", imgui.ImVec2(bw2, 26 * AL_DPI_SCALE)) then handleMechCommand("/fet", false) end
-        imgui.SameLine()
-        if imgui.Button("/fbt##m_fbt", imgui.ImVec2(bw2, 26 * AL_DPI_SCALE)) then handleMechCommand("/fbt", false) end
-        imgui.SameLine()
-        if imgui.Button("/febt##m_febt", imgui.ImVec2(bw2, 26 * AL_DPI_SCALE)) then handleMechCommand("/febt", false) end
-
-        imgui.Spacing()
-        imgui.TextDisabled("Tes ekspresi (contoh: /feb+spoiler, /fs+wheels):")
-        imgui.SetNextItemWidth(imgui.GetContentRegionAvail().x - 70 * AL_DPI_SCALE)
-        imgui.InputText("##m_expr", Mech.manualExprBuf, 96)
-        imgui.SameLine()
-        if imgui.Button("HITUNG##m_calc", imgui.ImVec2(62 * AL_DPI_SCALE, 0)) then
-            local expr = ffi.string(Mech.manualExprBuf)
-            handleMechCommand(expr, true)
-        end
-        imgui.TextDisabled("Hasil: " .. shortText(Mech.lastCalcResult, 46))
-
-        imgui.Separator()
-        imgui.TextDisabled("Tagihan Aktif: $" .. fmtNum(Mech.lastBillTotal) .. " | Tes cek pembayaran:")
-        imgui.SetNextItemWidth(imgui.GetContentRegionAvail().x - 90 * AL_DPI_SCALE)
-        imgui.InputInt("##m_paytest", Mech.payTestBuf)
-        imgui.SameLine()
-        if imgui.Button("CEK BAYAR##m_paybtn", imgui.ImVec2(82 * AL_DPI_SCALE, 0)) then
-            if Mech.lastBillTotal > 0 then
-                showPaymentToast(math.max(0, Mech.payTestBuf[0]), Mech.lastBillTotal, "Tes Manual")
-            else
-                botNotify("{FFAA00}[NekoHub Mech]{FFFFFF} Belum ada tagihan aktif. Hitung /fe, /fb, /ft, atau /fs dulu.")
+            if imgui.Button("REKAM TOMBOL##hk_rec", imgui.ImVec2(bw, 34 * AL_DPI_SCALE)) then
+                Hotkey.startRecord()
             end
         end
+        imgui.SameLine(0, 8 * AL_DPI_SCALE)
+        if imgui.Button("NONAKTIFKAN##hk_off", imgui.ImVec2(bw, 34 * AL_DPI_SCALE)) then
+            Hotkey.clear()
+        end
+
+        imgui.Spacing()
+        imgui.TextDisabled("Saat ditekan ketika panel terbuka:")
+        local mw = (imgui.GetContentRegionAvail().x - 8 * AL_DPI_SCALE) / 2
+        if drawSelectButton("TUTUP PENUH##hk_mode_c", Hotkey.mode == "close", mw, 32) then
+            Hotkey.mode = "close"
+            Config.markDirty()
+        end
+        imgui.SameLine(0, 8 * AL_DPI_SCALE)
+        if drawSelectButton("MINIMIZE LOGO##hk_mode_m", Hotkey.mode == "minimize", mw, 32) then
+            Hotkey.mode = "minimize"
+            Config.markDirty()
+        end
+        imgui.TextDisabled("Diabaikan saat chat, dialog, scoreboard, atau kolom ketik aktif.")
+    else
+        imgui.Separator()
+        imgui.TextDisabled("Shortcut keyboard khusus untuk PC (MoonLoader).")
+        imgui.TextDisabled("Di Android gunakan floating logo atau command /hub.")
+    end
+    imgui.EndChild()
+    imgui.PopStyleColor(1)
+
+    imgui.Spacing()
+
+    -- ===== FLOATING LOGO (MULTI-CUSTOM PNG/JPG/JPEG + DIAGNOSTIK) =====
+    local listRowH = 44 * AL_DPI_SCALE
+    local listBoxH = (#Logo.files == 0)
+        and (48 * AL_DPI_SCALE)
+        or (math.min(#Logo.files, 4) * listRowH + 14 * AL_DPI_SCALE)
+    local logoCardH = (458 * AL_DPI_SCALE) + listBoxH
+
+    imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
+    imgui.BeginChild("##card_logo", imgui.ImVec2(-1, logoCardH), true)
+    imgui.TextColored(COL.text, "FLOATING LOGO (PNG / JPG CUSTOM)")
+    imgui.Separator()
+
+    local activeTex, activeLabel, activeKind = Logo.getActiveLogo()
+
+    -- Preview Logo Aktif
+    Logo.drawPreviewBox(activeTex, 48 * AL_DPI_SCALE, 10 * AL_DPI_SCALE)
+    imgui.SameLine(0, 10 * AL_DPI_SCALE)
+    imgui.BeginGroup()
+    imgui.TextColored(
+        (activeKind == "custom") and COL.on or ((activeKind == "default") and COL.text or COL.warn),
+        shortText(activeLabel, 34)
+    )
+    imgui.TextDisabled(tostring(Logo.statusText))
+    imgui.TextDisabled("Prioritas: Custom -> Default Dev -> NH")
+    imgui.TextDisabled("Debug: " .. shortText(Logo.lastDebug, 52))
+    imgui.EndGroup()
+
+    imgui.Spacing()
+    if imgui.SliderInt("Ukuran Logo##logo_sz", Logo.size, 44, 96) then
+        Config.markDirty()
     end
 
-    local function drawPricesTab()
-        imgui.TextColored(imgui.ImVec4(1.0, 0.38, 0.68, 1.0), "DAFTAR HARGA (AUTO-SAVE)")
-        imgui.BeginChild("##m_prices_scroll", imgui.ImVec2(-1, 250 * AL_DPI_SCALE), true)
-        local lastCat = ""
-        for _, item in ipairs(PRICE_SCHEMA) do
-            if item.cat ~= lastCat then
-                lastCat = item.cat
-                imgui.TextColored(imgui.ImVec4(0.45, 0.90, 1.0, 1.0), "[" .. lastCat .. "]")
-            end
-            imgui.SetNextItemWidth(110 * AL_DPI_SCALE)
-            if imgui.InputFloat(item.label .. "##mp_" .. item.key, Mech.priceBuf[item.key], 0, 0, "%.1f") then
-                local v = Mech.priceBuf[item.key][0]
-                if v < 0 then v = 0 end
-                Mech.prices[item.key] = v
-                recalcLivePrices()
+    local lbw = (imgui.GetContentRegionAvail().x - 8 * AL_DPI_SCALE) / 2
+    if imgui.Button("SCAN ULANG##logo_scan", imgui.ImVec2(lbw, 34 * AL_DPI_SCALE)) then
+        Logo.scan(true)
+        Logo.getActiveLogo()
+        sampAddChatMessage("[NekoHub Logo] " .. tostring(Logo.statusText) .. " | " .. tostring(Logo.lastDebug), 0xE6E6EB)
+    end
+    imgui.SameLine(0, 8 * AL_DPI_SCALE)
+    if drawSelectButton("DEFAULT DEV##logo_def", Logo.selectedFile == "", lbw, 34) then
+        Logo.selectedFile = ""
+        Logo.failedCache = {}
+        Logo.errorCache = {}
+        Logo.lastDrawErr = ""
+        Logo.texCache[normalizePathSlash(Logo.defaultPath)] = nil
+        Config.markDirty()
+    end
+
+    imgui.Spacing()
+    imgui.TextColored(COL.text, string.format("PILIH GAMBAR CUSTOM (%d file):", #Logo.files))
+
+    imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.078, 0.078, 0.084, 1.0))
+    imgui.BeginChild("##logo_file_list", imgui.ImVec2(-1, listBoxH), true)
+    if #Logo.files == 0 then
+        imgui.TextDisabled("Belum ada file .png/.jpg/.jpeg di folder custom.")
+    else
+        local thumbSz = 34 * AL_DPI_SCALE
+        for idx, fileName in ipairs(Logo.files) do
+            local thumbTex = Logo.getTextureForPath(Logo.customDir .. fileName)
+            Logo.drawPreviewBox(thumbTex, thumbSz, 6 * AL_DPI_SCALE)
+            imgui.SameLine(0, 8 * AL_DPI_SCALE)
+            local isSel = (Logo.selectedFile:lower() == fileName:lower())
+            local pickW = math.max(80 * AL_DPI_SCALE, imgui.GetContentRegionAvail().x)
+            if drawSelectButton(shortText(fileName, 26) .. "##logopick_" .. tostring(idx), isSel, pickW, 34) then
+                Logo.selectedFile = fileName
+                Logo.failedCache[normalizePathSlash(Logo.customDir .. fileName)] = nil
+                Logo.errorCache[normalizePathSlash(Logo.customDir .. fileName)] = nil
                 Config.markDirty()
             end
         end
-        imgui.EndChild()
+    end
+    imgui.EndChild()
+    imgui.PopStyleColor(1)
+
+    imgui.Spacing()
+    imgui.Separator()
+    imgui.TextColored(COL.text, "PANDUAN LOKASI FOLDER")
+    imgui.TextDisabled("Path aktif di perangkat ini:")
+    if imgui.TextWrapped then
+        imgui.TextWrapped(normalizePathSlash(Logo.customDir))
+    else
+        imgui.TextDisabled(normalizePathSlash(Logo.customDir))
+    end
+    imgui.Spacing()
+    local guideText = "Android (MonetLoader): Salin file .png/.jpg/.jpeg ke monetloader/nekohub/custom/ (ikuti path di atas).\n"
+        .. "PC (MoonLoader): Salin file .png/.jpg/.jpeg ke moonloader/nekohub/custom/ di direktori GTA SA (ikuti path di atas).\n"
+        .. "Tips: Bisa taruh banyak foto sekaligus lalu klik SCAN ULANG. Disarankan PNG transparan 1:1 (128x128 atau 256x256). Aman tidak tertimpa update GitHub."
+    if imgui.TextWrapped then
+        imgui.PushStyleColor(imgui.Col.Text, COL.textMuted)
+        imgui.TextWrapped(guideText)
+        imgui.PopStyleColor(1)
+    else
+        imgui.TextDisabled("Taruh file .png/.jpg/.jpeg ke folder di atas lalu klik SCAN ULANG.")
+    end
+    imgui.EndChild()
+    imgui.PopStyleColor(1)
+
+    imgui.Spacing()
+
+    -- ===== ANTI-AFK =====
+    local cardH = (AntiAfk.autoMove[0] and 258 or 190) * AL_DPI_SCALE
+    imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
+    imgui.BeginChild("##card_antiafk", imgui.ImVec2(-1, cardH), true)
+    imgui.TextColored(COL.text, "ANTI-AFK (AUTO /afk)")
+    imgui.SameLine()
+    imgui.TextColored(
+        AntiAfk.enabled[0] and COL.on or COL.off,
+        AntiAfk.enabled[0] and "● ACTIVE" or "○ OFF"
+    )
+    imgui.Separator()
+
+    if imgui.Checkbox("Aktifkan Anti-AFK##aafk_on", AntiAfk.enabled) then
+        AntiAfk.nextTick = 0
+        AntiAfk.stepBack = false
+        AntiAfk.sending = false
+        AntiAfk.statusText = AntiAfk.enabled[0] and "Standby menunggu AFK" or "Nonaktif"
+        sampAddChatMessage(AntiAfk.enabled[0]
+            and "{00FF00}[NekoHub]{FFFFFF} Anti-AFK: AKTIF"
+            or "{FF5555}[NekoHub]{FFFFFF} Anti-AFK: NONAKTIF", -1)
     end
 
-    local function drawLogsTab()
-        imgui.TextColored(imgui.ImVec4(1.0, 0.38, 0.68, 1.0), "AUTO DETECT LOG & DUTY CALC")
-        if imgui.Checkbox("Auto Detect Component##m_alc", Mech.autoLogComp) then Config.markDirty() end
-        if imgui.Checkbox("Auto Detect Material##m_alm", Mech.autoLogMat) then Config.markDirty() end
-        imgui.Text(string.format("Total Log: %d Comp | %d Mat", Mech.totalLoggedComp, Mech.totalLoggedMat))
-
-        local sp = imgui.GetStyle().ItemSpacing.x
-        local bw = (imgui.GetContentRegionAvail().x - sp) / 2
-        if imgui.Button("EXPORT TXT##m_exp", imgui.ImVec2(bw, 26 * AL_DPI_SCALE)) then exportLogsToTxt() end
-        imgui.SameLine()
-        if imgui.Button("RESET LOG##m_rlog", imgui.ImVec2(bw, 26 * AL_DPI_SCALE)) then
-            Mech.totalLoggedComp = 0
-            Mech.totalLoggedMat = 0
-            Mech.historyLog = {}
-            saveLogs()
-            Mech.lastExportStatus = "Log direset"
-        end
-        imgui.TextDisabled("Status: " .. shortText(Mech.lastExportStatus, 40))
-
-        imgui.Separator()
-        imgui.TextColored(imgui.ImVec4(0.45, 0.90, 1.0, 1.0), "KALKULATOR DUTY MANUAL")
-        imgui.SetNextItemWidth(120 * AL_DPI_SCALE)
-        imgui.InputInt("Component##m_dc", Mech.dutyComp)
-        imgui.SetNextItemWidth(120 * AL_DPI_SCALE)
-        if imgui.InputFloat("Harga/Comp##m_dcr", Mech.dutyCompRate, 0, 0, "%.2f") then Config.markDirty() end
-        imgui.SetNextItemWidth(120 * AL_DPI_SCALE)
-        imgui.InputInt("Material##m_dm", Mech.dutyMat)
-        imgui.SetNextItemWidth(120 * AL_DPI_SCALE)
-        if imgui.InputFloat("Harga/Mat##m_dmr", Mech.dutyMatRate, 0, 0, "%.2f") then Config.markDirty() end
-        imgui.SetNextItemWidth(120 * AL_DPI_SCALE)
-        imgui.InputInt("Deposit ($)##m_dd", Mech.dutyDeposit)
-
-        local totalModal = (Mech.dutyComp[0] * Mech.dutyCompRate[0]) + (Mech.dutyMat[0] * Mech.dutyMatRate[0])
-        local net = Mech.dutyDeposit[0] - totalModal
-        imgui.TextColored(imgui.ImVec4(0.35, 1.0, 0.55, 1.0), string.format("Modal: $%s | Selisih: $%s", fmtNum(totalModal), fmtNum(net)))
-
-        imgui.Separator()
-        imgui.TextDisabled("Riwayat Terbaru (" .. tostring(#Mech.historyLog) .. "):")
-        imgui.BeginChild("##m_loghist", imgui.ImVec2(-1, 90 * AL_DPI_SCALE), true)
-        for i = #Mech.historyLog, math.max(1, #Mech.historyLog - 29), -1 do
-            imgui.TextDisabled(Mech.historyLog[i])
-        end
-        imgui.EndChild()
+    if imgui.Checkbox("Auto kirim /afk <kode>##aafk_cmd", AntiAfk.autoCmd) then
+        Config.markDirty()
+    end
+    if imgui.Checkbox("Gerak bolak-balik (opsional)##aafk_move", AntiAfk.autoMove) then
+        Config.markDirty()
     end
 
-    local function drawWheelsTab()
-        ensureTexturesLoaded()
-        imgui.TextColored(imgui.ImVec4(1.0, 0.38, 0.68, 1.0), "PREVIEW VELG (17)")
-        imgui.SetNextItemWidth(-1)
-        imgui.InputTextWithHint("##m_ws", "Cari nama velg...", Mech.wheelSearch, 64)
-        local query = trim(ffi.string(Mech.wheelSearch)):lower()
-
-        imgui.BeginChild("##m_wlist", imgui.ImVec2(-1, 240 * AL_DPI_SCALE), true)
-        local imgSz = 96 * AL_DPI_SCALE
-        for _, w in ipairs(WHEELS) do
-            if query == "" or w.name:lower():find(query, 1, true) then
-                imgui.TextColored(imgui.ImVec4(1.0, 0.85, 0.45, 1.0), w.name)
-                if w.texture then
-                    pcall(imgui.Image, w.texture, imgui.ImVec2(imgSz, imgSz))
-                else
-                    imgui.TextDisabled("[Gambar tidak ditemukan: " .. w.file .. "]")
-                end
-                imgui.Separator()
-            end
+    if AntiAfk.autoMove[0] then
+        if imgui.SliderInt("Interval (dtk)##aafk_int", AntiAfk.interval, 15, 300) then
+            Config.markDirty()
         end
-        imgui.EndChild()
+        if imgui.SliderInt("Durasi (ms)##aafk_dur", AntiAfk.duration, 150, 800) then
+            Config.markDirty()
+        end
     end
 
-    local function drawPaintjobTab()
-        ensureTexturesLoaded()
-        imgui.TextColored(imgui.ImVec4(1.0, 0.38, 0.68, 1.0), "PREVIEW PAINTJOB (36)")
-        imgui.SetNextItemWidth(-1)
-        imgui.InputTextWithHint("##m_ps", "Cari nama mobil...", Mech.pjSearch, 64)
-        local query = trim(ffi.string(Mech.pjSearch)):lower()
+    imgui.TextDisabled("Status: " .. tostring(AntiAfk.statusText))
+    imgui.TextDisabled(string.format("Kode terakhir: %s | Terkirim: %dx", tostring(AntiAfk.lastCode), AntiAfk.cmdCount))
+    imgui.EndChild()
+    imgui.PopStyleColor(1)
 
-        imgui.BeginChild("##m_plist", imgui.ImVec2(-1, 240 * AL_DPI_SCALE), true)
-        for _, car in ipairs(PAINTJOB_CARS) do
-            if query == "" or car.name:lower():find(query, 1, true) then
-                imgui.TextColored(imgui.ImVec4(0.45, 0.90, 1.0, 1.0), car.name)
-                for _, pid in ipairs(car.pjs) do
-                    imgui.TextDisabled("Paintjob ID " .. tostring(pid))
-                    local tex = car.textures and car.textures[pid]
-                    if tex then
-                        pcall(imgui.Image, tex, imgui.ImVec2(140 * AL_DPI_SCALE, 84 * AL_DPI_SCALE))
-                    else
-                        local fname = car.name:lower():gsub(" ", "_") .. "_" .. pid .. ".png"
-                        imgui.TextDisabled("[Gambar tidak ditemukan: " .. fname .. "]")
-                    end
-                end
-                imgui.Separator()
-            end
-        end
-        imgui.EndChild()
+    imgui.Spacing()
+
+    -- ===== CONFIG =====
+    imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
+    imgui.BeginChild("##card_cfg", imgui.ImVec2(-1, 124 * AL_DPI_SCALE), true)
+    imgui.TextColored(COL.text, "KONFIGURASI OTOMATIS")
+    imgui.Separator()
+    if Config.dirty then
+        imgui.TextColored(COL.warn, "Menyimpan perubahan...")
+    elseif Config.saveOk then
+        imgui.TextColored(COL.on, tostring(Config.statusText))
+    else
+        imgui.TextColored(COL.err, tostring(Config.statusText))
     end
+    imgui.TextDisabled("File: " .. Config.FILE_NAME)
 
-    local function drawAutoRpTab()
-        imgui.TextColored(imgui.ImVec4(1.0, 0.38, 0.68, 1.0), "AUTORP MANAGER (TANPA LOCK)")
-
-        if imgui.Button("REFRESH LIST##m_rpref", imgui.ImVec2(-1, 22 * AL_DPI_SCALE)) then
-            local ok, err = pcall(loadAutoRpList)
-            if not ok then
-                Mech.rpStatus = "ERR: " .. tostring(err)
-                botNotify("{FF4444}[NekoHub Mech ERR]{FFFFFF} " .. tostring(err))
-            end
-        end
-
-        -- Panel pilihan placeholder jika ada AutoRP interaktif yang sedang menunggu
-        if Mech.pendingRp and Mech.pickerMode then
-            imgui.BeginChild("##m_rp_picker", imgui.ImVec2(-1, 155 * AL_DPI_SCALE), true)
-            if Mech.pickerMode == "wheel" then
-                imgui.TextColored(imgui.ImVec4(1.0, 0.78, 0.28, 1.0), "Pilih Nama Velg:")
-                for _, wn in ipairs(SORTED_WHEEL_NAMES) do
-                    if imgui.Button(wn .. "##mw_" .. wn, imgui.ImVec2(-1, 22 * AL_DPI_SCALE)) then
-                        Mech.pendingRp.choices[Mech.pendingRp.currentDef.key] = wn
-                        advanceRpPrompt()
-                        break
-                    end
-                end
-            elseif Mech.pickerMode == "remove_mod" then
-                imgui.TextColored(imgui.ImVec4(1.0, 0.78, 0.28, 1.0), "Pilih Modification yang Dihapus:")
-                for _, rn in ipairs(REMOVABLE_MODS) do
-                    if imgui.Button(rn .. "##mrm_" .. rn, imgui.ImVec2(-1, 22 * AL_DPI_SCALE)) then
-                        Mech.pendingRp.choices[Mech.pendingRp.currentDef.key] = rn
-                        advanceRpPrompt()
-                        break
-                    end
-                end
-            elseif Mech.pendingRp.currentDef then
-                local def = Mech.pendingRp.currentDef
-                imgui.TextColored(imgui.ImVec4(1.0, 0.78, 0.28, 1.0), def.title)
-                for _, opt in ipairs(def.options) do
-                    if imgui.Button(opt[1] .. "##mopt_" .. opt[1], imgui.ImVec2(-1, 22 * AL_DPI_SCALE)) then
-                        if opt[2] == "__WHEEL__" then
-                            Mech.pickerMode = "wheel"
-                        elseif opt[2] == "__REMOVE_MOD__" then
-                            Mech.pickerMode = "remove_mod"
-                        else
-                            Mech.pendingRp.choices[def.key] = opt[2]
-                            advanceRpPrompt()
-                        end
-                        break
-                    end
-                end
-            end
-            if imgui.Button("BATALKAN##m_rpp_cancel", imgui.ImVec2(-1, 22 * AL_DPI_SCALE)) then
-                Mech.pendingRp = nil
-                Mech.pickerMode = nil
-            end
-            imgui.EndChild()
-            imgui.Spacing()
-        end
-
-        imgui.BeginChild("##m_rplist", imgui.ImVec2(-1, 88 * AL_DPI_SCALE), true)
-        for i, rp in ipairs(Mech.autoRpList) do
-            local sel = (i == Mech.selectedRpIdx)
-            local lbl = string.format("%s [%s]##mrp_%d", rp.name, rp.mainCmd ~= "" and rp.mainCmd or "-", i)
-            if drawSelectButton(lbl, sel, -1, 22) then
-                Mech.selectedRpIdx = i
-                syncUiFromSelectedRp()
-            end
-        end
-        imgui.EndChild()
-
-        local sp = imgui.GetStyle().ItemSpacing.x
-        local bw = (imgui.GetContentRegionAvail().x - sp * 2) / 3
-        if imgui.Button("BARU##m_rpnew", imgui.ImVec2(bw, 24 * AL_DPI_SCALE)) then
-            local n = #Mech.autoRpList + 1
-            local item = {
-                filename = sanitizeFileName("Sequence_" .. n) .. ".txt",
-                name = "Sequence " .. n,
-                mainCmd = "rp" .. n,
-                delay = 1500,
-                sequence = "/me memperbaiki {vehicle}.",
-            }
-            if writeAutoRpFile(item) then
-                table.insert(Mech.autoRpList, item)
-                Mech.selectedRpIdx = #Mech.autoRpList
-                saveAutoRpIndex()
-                syncUiFromSelectedRp()
-                Mech.rpStatus = "Sequence baru dibuat"
-            end
-        end
-        imgui.SameLine()
-        if imgui.Button("SIMPAN##m_rpsave", imgui.ImVec2(bw, 24 * AL_DPI_SCALE)) then
-            local rp = Mech.autoRpList[Mech.selectedRpIdx]
-            if rp then
-                local oldFn = rp.filename
-                rp.name = trim(ffi.string(Mech.rpNameBuf))
-                if rp.name == "" then rp.name = "Sequence" end
-                rp.mainCmd = trim(ffi.string(Mech.rpCmdBuf))
-                rp.delay = clamp(Mech.rpDelayBuf[0], 100, 10000)
-                rp.sequence = ffi.string(Mech.rpSeqBuf)
-                rp.filename = sanitizeFileName(rp.name) .. ".txt"
-                if oldFn ~= rp.filename then pcall(os.remove, AUTORP_DIR .. oldFn) end
-                if writeAutoRpFile(rp) then
-                    saveAutoRpIndex()
-                    Mech.rpStatus = "Tersimpan: " .. rp.name
-                else
-                    Mech.rpStatus = "Gagal simpan file"
-                end
-            end
-        end
-        imgui.SameLine()
-        if imgui.Button("HAPUS##m_rpdel", imgui.ImVec2(bw, 24 * AL_DPI_SCALE)) then
-            local rp = Mech.autoRpList[Mech.selectedRpIdx]
-            if rp then
-                pcall(os.remove, AUTORP_DIR .. rp.filename)
-                table.remove(Mech.autoRpList, Mech.selectedRpIdx)
-                saveAutoRpIndex()
-                Mech.selectedRpIdx = (#Mech.autoRpList > 0) and 1 or 0
-                syncUiFromSelectedRp()
-                Mech.rpStatus = "Sequence dihapus"
-            end
-        end
-
-        imgui.SetNextItemWidth(-1)
-        imgui.InputTextWithHint("##m_rpn", "Nama sequence", Mech.rpNameBuf, 64)
-        imgui.SetNextItemWidth(140 * AL_DPI_SCALE)
-        imgui.InputTextWithHint("##m_rpc", "Trigger (cth: reng)", Mech.rpCmdBuf, 48)
-        imgui.SameLine()
-        imgui.SetNextItemWidth(-1)
-        imgui.InputInt("ms##m_rpd", Mech.rpDelayBuf)
-        imgui.InputTextMultiline("##m_rps", Mech.rpSeqBuf, 1024, imgui.ImVec2(-1, 80 * AL_DPI_SCALE))
-        imgui.TextDisabled("Placeholder: {vehicle} {mc} {el} {bl} {ftl} {nl} {remove}")
-
-        local selRp = Mech.autoRpList[Mech.selectedRpIdx]
-        if selRp and imgui.Button("TES JALANKAN##m_rprun", imgui.ImVec2(-1, 24 * AL_DPI_SCALE)) then
-            local hasP = false
-            for _, def in ipairs(PLACEHOLDER_DEFS) do
-                if hasPlaceholder(selRp.sequence, def) then hasP = true; break end
-            end
-            if hasP then startRpPrompt(selRp) else executeRpSequence(selRp.sequence, selRp.delay, {}) end
-        end
-        imgui.TextDisabled("Status: " .. shortText(Mech.rpStatus, 46))
+    local nowClk = os.clock()
+    local confirmReset = nowClk < Config.resetConfirmUntil
+    if imgui.Button(confirmReset and "KLIK LAGI: RESET DEFAULT##hub_resetcfg" or "RESET SETTING KE DEFAULT##hub_resetcfg", imgui.ImVec2(-1, 34 * AL_DPI_SCALE)) then
+        if confirmReset then Config.resetDefaults() else Config.resetConfirmUntil = nowClk + 3.0 end
     end
+    imgui.EndChild()
+    imgui.PopStyleColor(1)
 
-    function Mech.drawTab()
-        local statusCol = Mech.enabled and imgui.ImVec4(0.35, 1.0, 0.55, 1.0) or imgui.ImVec4(1.0, 0.35, 0.40, 1.0)
-        imgui.TextColored(statusCol, Mech.enabled and "● MECHANIC: ON (Manual)" or "○ MECHANIC: OFF (Manual)")
-        if imgui.Button(Mech.enabled and "MATIKAN MECHANIC##m_tog" or "NYALAKAN MECHANIC##m_tog", imgui.ImVec2(-1, 28 * AL_DPI_SCALE)) then
-            Mech.toggle()
+    imgui.Spacing()
+
+    -- ===== UPDATE GITHUB =====
+    imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
+    imgui.BeginChild("##card_upd", imgui.ImVec2(-1, 128 * AL_DPI_SCALE), true)
+    imgui.TextColored(COL.text, "UPDATE GITHUB")
+    imgui.Separator()
+    imgui.TextDisabled("Lokal: " .. formatVer(HUB_VERSION) .. " | Remote: " .. shortText(Updater.remoteVer, 24))
+    if Updater.busy then
+        imgui.TextColored(COL.warn, tostring(Updater.statusText))
+    elseif Updater.ok then
+        imgui.TextColored(COL.on, tostring(Updater.statusText))
+    else
+        imgui.TextColored(COL.err, tostring(Updater.statusText))
+    end
+    if imgui.Button(Updater.busy and "SEDANG UPDATE...##hub_upd" or "CEK & UPDATE GITHUB##hub_upd", imgui.ImVec2(-1, 34 * AL_DPI_SCALE)) then
+        Updater.checkAndUpdate()
+    end
+    imgui.EndChild()
+    imgui.PopStyleColor(1)
+end
+
+-- ============================================================
+-- HOOK SAMP.EVENTS TERPUSAT
+-- ============================================================
+function sampev.onShowDialog(dialogId, style, title, button1, button2, text)
+    if Fish then
+        local ok, res = pcall(Fish.handleShowDialog, dialogId, style, title, button1, button2, text)
+        if not ok then
+            Fish.writeLogThrottled("err_dlg", 3, "ERROR", "onShowDialog: " .. tostring(res))
+        elseif res ~= nil then
+            return res
         end
-        imgui.Spacing()
+    end
+    if Mech then
+        pcall(Mech.handleShowDialog, dialogId, style, title, button1, button2, text)
+    end
+    return nil
+end
 
-        local sp = imgui.GetStyle().ItemSpacing.x
-        local w3 = (imgui.GetContentRegionAvail().x - sp * 2) / 3
-        if drawSelectButton("REPAIR##mt1", Mech.activeTab == 1, w3, 24) then Mech.activeTab = 1 end
-        imgui.SameLine()
-        if drawSelectButton("PRICES##mt2", Mech.activeTab == 2, w3, 24) then Mech.activeTab = 2 end
-        imgui.SameLine()
-        if drawSelectButton("LOGS##mt3", Mech.activeTab == 3, w3, 24) then Mech.activeTab = 3 end
+function sampev.onShowTextDraw(id, data)
+    if data and data.text then
+        pcall(AntiAfk.checkText, data.text)
+    end
+    if Mech then pcall(Mech.onShowTextDraw, id, data) end
+    if not Fish or not data or not data.text then return end
+    pcall(function()
+        if id == 2117 then Fish.detectLetter(data.text) else Fish.checkAltTd(id, data.text) end
+    end)
+end
 
-        if drawSelectButton("WHEELS##mt4", Mech.activeTab == 4, w3, 24) then Mech.activeTab = 4 end
-        imgui.SameLine()
-        if drawSelectButton("PAINT##mt5", Mech.activeTab == 5, w3, 24) then Mech.activeTab = 5 end
-        imgui.SameLine()
-        if drawSelectButton("AUTORP##mt6", Mech.activeTab == 6, w3, 24) then Mech.activeTab = 6 end
+function sampev.onTextDrawSetString(id, text)
+    if text then
+        pcall(AntiAfk.checkText, text)
+    end
+    if Mech then pcall(Mech.onTextDrawSetString, id, text) end
+    if not Fish then return end
+    pcall(function()
+        if id == 2117 then Fish.detectLetter(text) else Fish.checkAltTd(id, text) end
+    end)
+end
 
-        imgui.Separator()
-        imgui.Spacing()
+function sampev.onDisplayGameText(style, time, text)
+    if text then
+        pcall(AntiAfk.checkText, text)
+    end
+end
 
-        if Mech.activeTab == 1 then
-            drawRepairTab()
-        elseif Mech.activeTab == 2 then
-            drawPricesTab()
-        elseif Mech.activeTab == 3 then
-            drawLogsTab()
-        elseif Mech.activeTab == 4 then
-            drawWheelsTab()
-        elseif Mech.activeTab == 5 then
-            drawPaintjobTab()
+function sampev.onTextDrawHide(id)
+    if Fish and id == 2117 then pcall(Fish.resetInput) end
+    if Mech then pcall(Mech.onTextDrawHide, id) end
+end
+
+function sampev.onServerMessage(color, text)
+    if text then
+        pcall(AntiAfk.onServerMessage, text)
+        pcall(AntiAfk.checkText, text)
+    end
+    if Fish then pcall(Fish.onServerMessage, color, text) end
+    if Mech then pcall(Mech.onServerMessage, color, text) end
+end
+
+function sampev.onSendCommand(command)
+    if Mech and Mech.enabled then
+        local ok, res = pcall(Mech.onSendCommand, command)
+        if ok and res == false then return false end
+    end
+end
+
+function sampev.onSendChat(text)
+    if Mech and Mech.enabled then
+        local ok, res = pcall(Mech.onSendChat, text)
+        if ok and res == false then return false end
+    end
+end
+
+function sampev.onSetCheckpoint(position, radius)
+    if not position then return end
+    if Sweep then pcall(Sweep.handleNewCheckpoint, position.x, position.y, position.z, radius, "NORMAL", nil, nil, nil) end
+    if Pilot then pcall(Pilot.handleNewCheckpoint, position.x, position.y, position.z, radius, "NORMAL", nil, nil, nil) end
+end
+
+function sampev.onDisableCheckpoint()
+    if Sweep then pcall(Sweep.handleDisableCheckpoint, "NORMAL") end
+    if Pilot then pcall(Pilot.handleDisableCheckpoint, "NORMAL") end
+end
+
+function sampev.onSetRaceCheckpoint(cpType, position, nextPosition, size)
+    if not position then return end
+    local nx, ny, nz = nil, nil, nil
+    if nextPosition then nx, ny, nz = nextPosition.x, nextPosition.y, nextPosition.z end
+    if Sweep then pcall(Sweep.handleNewCheckpoint, position.x, position.y, position.z, size, "RACE", nx, ny, nz) end
+    if Pilot then pcall(Pilot.handleNewCheckpoint, position.x, position.y, position.z, size, "RACE", nx, ny, nz) end
+end
+
+function sampev.onDisableRaceCheckpoint()
+    if Sweep then pcall(Sweep.handleDisableCheckpoint, "RACE") end
+    if Pilot then pcall(Pilot.handleDisableCheckpoint, "RACE") end
+end
+
+-- ============================================================
+-- FLOATING LOGO (MUNCUL SAAT DI-MINIMIZE, BISA DIGESER,
+-- TANPA BORDER & SUDUT HALUS)
+-- ============================================================
+imgui.OnFrame(
+    function() return minimized[0] and not show[0] end,
+    function()
+        local btnSize = clamp(Logo.size[0], 44, 96) * AL_DPI_SCALE
+        local winSize = btnSize
+        local cornerR = btnSize * 0.25 -- 0.25 = sudut halus (squircle), 0.5 = bulat penuh
+        local logoTex = Logo.getActiveLogo()
+
+        imgui.SetNextWindowPos(imgui.ImVec2(24 * AL_DPI_SCALE, 180 * AL_DPI_SCALE), imgui.Cond.FirstUseEver)
+        imgui.SetNextWindowSize(imgui.ImVec2(winSize, winSize), imgui.Cond.Always)
+
+        local varCount = 0
+        if pushStyleVarVec2(imgui.StyleVar.WindowPadding, imgui.ImVec2(0, 0)) then varCount = varCount + 1 end
+        if pushStyleVarFloat(imgui.StyleVar.WindowRounding, 0) then varCount = varCount + 1 end
+        if pushStyleVarFloat(imgui.StyleVar.WindowBorderSize, 0.0) then varCount = varCount + 1 end
+        if pushStyleVarFloat(imgui.StyleVar.FrameRounding, cornerR) then varCount = varCount + 1 end
+        if pushStyleVarFloat(imgui.StyleVar.FrameBorderSize, 0.0) then varCount = varCount + 1 end
+
+        if logoTex then
+            imgui.PushStyleColor(imgui.Col.WindowBg,      imgui.ImVec4(0, 0, 0, 0))
+            imgui.PushStyleColor(imgui.Col.Border,        imgui.ImVec4(0, 0, 0, 0))
+            imgui.PushStyleColor(imgui.Col.Button,        imgui.ImVec4(0, 0, 0, 0))
+            imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0, 0, 0, 0))
+            imgui.PushStyleColor(imgui.Col.ButtonActive,  imgui.ImVec4(0, 0, 0, 0))
+            imgui.PushStyleColor(imgui.Col.Text,          imgui.ImVec4(1, 1, 1, 1))
         else
-            drawAutoRpTab()
+            imgui.PushStyleColor(imgui.Col.WindowBg,      imgui.ImVec4(0, 0, 0, 0))
+            imgui.PushStyleColor(imgui.Col.Border,        imgui.ImVec4(0, 0, 0, 0))
+            imgui.PushStyleColor(imgui.Col.Button,        imgui.ImVec4(0.11, 0.11, 0.12, 0.92))
+            imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.20, 0.20, 0.22, 0.95))
+            imgui.PushStyleColor(imgui.Col.ButtonActive,  imgui.ImVec4(0.28, 0.28, 0.31, 0.98))
+            imgui.PushStyleColor(imgui.Col.Text,          imgui.ImVec4(0.95, 0.95, 0.97, 1.00))
+        end
+
+        local flags = imgui.WindowFlags.NoTitleBar
+            + imgui.WindowFlags.NoResize
+            + imgui.WindowFlags.NoCollapse
+            + imgui.WindowFlags.NoScrollbar
+            + imgui.WindowFlags.NoScrollWithMouse
+            + (imgui.WindowFlags.NoBackground or 0)
+
+        imgui.Begin("##nekohub_float_logo", nil, flags)
+
+        local activeCount = countActiveModules()
+        local p = imgui.GetCursorScreenPos()
+        local clicked
+        if logoTex then
+            clicked = imgui.Button("##open_hub_img", imgui.ImVec2(btnSize, btnSize))
+            Logo.drawTexture(logoTex, p.x, p.y, btnSize, btnSize, cornerR)
+        else
+            local label = (activeCount > 0) and ("NH\n" .. tostring(activeCount) .. "●") or "NH"
+            clicked = imgui.Button(label .. "##open_hub", imgui.ImVec2(btnSize, btnSize))
+        end
+
+        -- Indikator titik hijau di pojok kanan atas logo saat ada modul aktif
+        if activeCount > 0 and imgui.GetWindowDrawList then
+            local dl = imgui.GetWindowDrawList()
+            local cx = p.x + btnSize - 7 * AL_DPI_SCALE
+            local cy = p.y + 7 * AL_DPI_SCALE
+            local r = 4.5 * AL_DPI_SCALE
+            pcall(function()
+                dl:AddCircleFilled(imgui.ImVec2(cx, cy), r + 1.5 * AL_DPI_SCALE, colorU32(COL.bgMain, 0xF7121111))
+                dl:AddCircleFilled(imgui.ImVec2(cx, cy), r, colorU32(COL.on, 0xFF8CEB61))
+            end)
+        end
+
+        if imgui.IsItemActive() and imgui.IsMouseDragging(0, 6.0) then
+            floatWasDragging = true
+            local io = imgui.GetIO()
+            local d = io.MouseDelta
+            local wp = imgui.GetWindowPos()
+            local nx = clamp(wp.x + d.x, 0, math.max(0, io.DisplaySize.x - winSize))
+            local ny = clamp(wp.y + d.y, 0, math.max(0, io.DisplaySize.y - winSize))
+            setWindowPosSafe(nx, ny)
+        elseif not imgui.IsItemActive() then
+            if clicked and not floatWasDragging then
+                minimized[0] = false
+                show[0] = true
+            end
+            floatWasDragging = false
+        end
+
+        imgui.End()
+        imgui.PopStyleColor(6)
+        if varCount > 0 then imgui.PopStyleVar(varCount) end
+    end
+)
+
+-- ============================================================
+-- UI PANEL UTAMA (MONOCHROME + SIDEBAR + RESPONSIVE ANDROID)
+-- ============================================================
+imgui.OnFrame(
+    function() return show[0] end,
+    function()
+        local io = imgui.GetIO()
+        hubWantTextInput = io.WantTextInput and true or false
+
+        local dispW, dispH = io.DisplaySize.x, io.DisplaySize.y
+        if IS_ANDROID and dispW > 0 and dispH > 0 then
+            local targetW = clamp(dispW * 0.72, 560 * AL_DPI_SCALE, dispW - 24 * AL_DPI_SCALE)
+            local targetH = clamp(dispH * 0.80, 420 * AL_DPI_SCALE, dispH - 24 * AL_DPI_SCALE)
+            imgui.SetNextWindowSize(imgui.ImVec2(targetW, targetH), imgui.Cond.Always)
+            imgui.SetNextWindowPos(imgui.ImVec2((dispW - targetW) * 0.5, (dispH - targetH) * 0.5), imgui.Cond.FirstUseEver)
+        else
+            imgui.SetNextWindowSize(imgui.ImVec2(560 * AL_DPI_SCALE, 405 * AL_DPI_SCALE), imgui.Cond.FirstUseEver)
+        end
+
+        -- Touch-friendly vars untuk Android & PC
+        local varCount = 0
+        if pushStyleVarFloat(imgui.StyleVar.WindowRounding, 10 * AL_DPI_SCALE) then varCount = varCount + 1 end
+        if pushStyleVarFloat(imgui.StyleVar.ChildRounding, 8 * AL_DPI_SCALE) then varCount = varCount + 1 end
+        if pushStyleVarFloat(imgui.StyleVar.FrameRounding, 6 * AL_DPI_SCALE) then varCount = varCount + 1 end
+        if pushStyleVarFloat(imgui.StyleVar.ScrollbarRounding, 8 * AL_DPI_SCALE) then varCount = varCount + 1 end
+        if pushStyleVarFloat(imgui.StyleVar.GrabRounding, 6 * AL_DPI_SCALE) then varCount = varCount + 1 end
+        if pushStyleVarFloat(imgui.StyleVar.ScrollbarSize, 18 * AL_DPI_SCALE) then varCount = varCount + 1 end
+        if pushStyleVarFloat(imgui.StyleVar.GrabMinSize, 18 * AL_DPI_SCALE) then varCount = varCount + 1 end
+        if pushStyleVarVec2(imgui.StyleVar.FramePadding, imgui.ImVec2(10 * AL_DPI_SCALE, 7 * AL_DPI_SCALE)) then varCount = varCount + 1 end
+        if pushStyleVarVec2(imgui.StyleVar.ItemSpacing, imgui.ImVec2(8 * AL_DPI_SCALE, 7 * AL_DPI_SCALE)) then varCount = varCount + 1 end
+        if pushStyleVarVec2(imgui.StyleVar.WindowPadding, imgui.ImVec2(10 * AL_DPI_SCALE, 10 * AL_DPI_SCALE)) then varCount = varCount + 1 end
+        if pushStyleVarFloat(imgui.StyleVar.WindowBorderSize, 1.0) then varCount = varCount + 1 end
+        if pushStyleVarFloat(imgui.StyleVar.ChildBorderSize, 1.0) then varCount = varCount + 1 end
+
+        -- Palet Monochrome Minimalis (22 warna)
+        imgui.PushStyleColor(imgui.Col.WindowBg, COL.bgMain)
+        imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgCard)
+        imgui.PushStyleColor(imgui.Col.Border, COL.border)
+        imgui.PushStyleColor(imgui.Col.Text, COL.text)
+        imgui.PushStyleColor(imgui.Col.TextDisabled, COL.textMuted)
+        imgui.PushStyleColor(imgui.Col.FrameBg, imgui.ImVec4(0.14, 0.14, 0.155, 1.0))
+        imgui.PushStyleColor(imgui.Col.FrameBgHovered, imgui.ImVec4(0.20, 0.20, 0.22, 1.0))
+        imgui.PushStyleColor(imgui.Col.FrameBgActive, imgui.ImVec4(0.26, 0.26, 0.29, 1.0))
+        imgui.PushStyleColor(imgui.Col.Button, COL.btn)
+        imgui.PushStyleColor(imgui.Col.ButtonHovered, COL.btnHover)
+        imgui.PushStyleColor(imgui.Col.ButtonActive, COL.btnActive)
+        imgui.PushStyleColor(imgui.Col.SliderGrab, imgui.ImVec4(0.84, 0.84, 0.87, 1.0))
+        imgui.PushStyleColor(imgui.Col.SliderGrabActive, imgui.ImVec4(0.96, 0.96, 0.98, 1.0))
+        imgui.PushStyleColor(imgui.Col.CheckMark, imgui.ImVec4(0.95, 0.95, 0.97, 1.0))
+        imgui.PushStyleColor(imgui.Col.ScrollbarBg, imgui.ImVec4(0.08, 0.08, 0.09, 1.0))
+        imgui.PushStyleColor(imgui.Col.ScrollbarGrab, imgui.ImVec4(0.32, 0.32, 0.35, 1.0))
+        imgui.PushStyleColor(imgui.Col.ScrollbarGrabHovered, imgui.ImVec4(0.45, 0.45, 0.49, 1.0))
+        imgui.PushStyleColor(imgui.Col.ScrollbarGrabActive, imgui.ImVec4(0.60, 0.60, 0.64, 1.0))
+        imgui.PushStyleColor(imgui.Col.Separator, imgui.ImVec4(0.20, 0.20, 0.22, 1.0))
+        imgui.PushStyleColor(imgui.Col.Header, imgui.ImVec4(0.18, 0.18, 0.20, 1.0))
+        imgui.PushStyleColor(imgui.Col.HeaderHovered, imgui.ImVec4(0.25, 0.25, 0.28, 1.0))
+        imgui.PushStyleColor(imgui.Col.HeaderActive, imgui.ImVec4(0.32, 0.32, 0.36, 1.0))
+
+        local winFlags = imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoCollapse
+        imgui.Begin("NEKOHUB##main_window", show, winFlags)
+
+        -- ===== HEADER CUSTOM (MINIMIZE & EXIT RATA KANAN) =====
+        local ctrlW = 42 * AL_DPI_SCALE
+        local ctrlH = 34 * AL_DPI_SCALE
+        local activeCount = countActiveModules()
+
+        imgui.BeginGroup()
+        imgui.SetCursorPosY(imgui.GetCursorPosY() + 6 * AL_DPI_SCALE)
+        imgui.TextColored(COL.text, "NEKOHUB")
+        imgui.SameLine()
+        local verTag = formatVer(HUB_VERSION) .. "  |  AzrielSulvi"
+        if CAN_USE_HOTKEY and Hotkey.vk > 0 then
+            verTag = verTag .. "  [" .. Hotkey.getKeyName(Hotkey.vk) .. "]"
+        end
+        imgui.TextDisabled(verTag)
+        if activeCount > 0 then
+            imgui.SameLine()
+            imgui.TextColored(COL.on, "  ● " .. tostring(activeCount) .. " aktif")
+        end
+        imgui.EndGroup()
+
+        local ctrlX = imgui.GetWindowWidth() - (ctrlW * 2 + 26 * AL_DPI_SCALE)
+        imgui.SameLine(ctrlX)
+        imgui.SetCursorPosY(10 * AL_DPI_SCALE)
+        if imgui.Button("—##hub_min", imgui.ImVec2(ctrlW, ctrlH)) then
+            show[0] = false
+            minimized[0] = true
+        end
+        imgui.SameLine(0, 6 * AL_DPI_SCALE)
+        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.22, 0.13, 0.13, 1.0))
+        imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.45, 0.18, 0.18, 1.0))
+        imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.62, 0.22, 0.22, 1.0))
+        if imgui.Button("X##hub_exit", imgui.ImVec2(ctrlW, ctrlH)) then
+            show[0] = false
+            minimized[0] = false
+        end
+        imgui.PopStyleColor(3)
+
+        imgui.Spacing()
+        imgui.Separator()
+        imgui.Spacing()
+
+        -- ===== BODY: SIDEBAR KIRI (SCROLLABLE) + KONTEN KANAN =====
+        local bodyH = math.max(200 * AL_DPI_SCALE, imgui.GetContentRegionAvail().y - 4 * AL_DPI_SCALE)
+        local sideW = 132 * AL_DPI_SCALE
+
+        imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgSidebar)
+        imgui.BeginChild("##hub_sidebar", imgui.ImVec2(sideW, bodyH), true)
+
+        local navItems = {
+            { id = 0, label = "HOME",  on = false },
+            { id = 1, label = "FISH",  on = (Fish and Fish.enabled) or false },
+            { id = 2, label = "SWEEP", on = (Sweep and Sweep.enabled) or false },
+            { id = 3, label = "PILOT", on = (Pilot and Pilot.enabled) or false },
+            { id = 4, label = "MECH",  on = (Mech and Mech.enabled) or false },
+            { id = 5, label = "SET",   on = AntiAfk.enabled[0] },
+        }
+
+        local navAvailW = imgui.GetContentRegionAvail().x
+        for _, item in ipairs(navItems) do
+            local tag = item.on and (item.label .. "  ●") or item.label
+            if drawSelectButton(tag .. "##hubnav_" .. item.id, activePage == item.id, navAvailW, 38) then
+                activePage = item.id
+            end
+        end
+
+        local remainY = imgui.GetContentRegionAvail().y - (38 * AL_DPI_SCALE)
+        if remainY > 4 * AL_DPI_SCALE then
+            imgui.Dummy(imgui.ImVec2(1, remainY))
+        end
+
+        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.20, 0.12, 0.12, 1.0))
+        imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.38, 0.16, 0.16, 1.0))
+        imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.55, 0.20, 0.20, 1.0))
+        if imgui.Button("STOP ALL##hub_stopall", imgui.ImVec2(-1, 34 * AL_DPI_SCALE)) then
+            stopAllModules()
+        end
+        imgui.PopStyleColor(3)
+
+        imgui.EndChild()
+        imgui.PopStyleColor(1)
+
+        imgui.SameLine(0, 8 * AL_DPI_SCALE)
+
+        imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.075, 0.075, 0.080, 1.0))
+        imgui.BeginChild("##hub_content", imgui.ImVec2(-1, bodyH), true)
+
+        if activePage == 0 then
+            drawHomeTab()
+        elseif activePage == 1 then
+            if Fish then Fish.drawTab() else imgui.TextColored(COL.err, tostring(modErrors.fish or "fish.lua gagal dimuat")) end
+        elseif activePage == 2 then
+            if Sweep then Sweep.drawTab() else imgui.TextColored(COL.err, tostring(modErrors.sweep or "sweep.lua gagal dimuat")) end
+        elseif activePage == 3 then
+            if Pilot then Pilot.drawTab() else imgui.TextColored(COL.err, tostring(modErrors.pilot or "pilot.lua gagal dimuat")) end
+        elseif activePage == 4 then
+            if Mech then Mech.drawTab() else imgui.TextColored(COL.err, tostring(modErrors.mech or "mech.lua gagal dimuat")) end
+        else
+            drawSettingTab()
+        end
+
+        imgui.EndChild()
+        imgui.PopStyleColor(1)
+
+        imgui.End()
+        imgui.PopStyleColor(22)
+        if varCount > 0 then imgui.PopStyleVar(varCount) end
+    end
+)
+
+imgui.OnFrame(
+    function() return Mech ~= nil and Mech.hasActiveToast and Mech.hasActiveToast() end,
+    function(self)
+        self.HideCursor = true
+        pcall(Mech.drawToast)
+    end
+)
+
+-- ============================================================
+-- STARTUP & MAIN LOOP
+-- ============================================================
+local function openHubPage(page)
+    if show[0] and activePage == page then
+        show[0] = false
+        minimized[0] = false
+    else
+        activePage = page
+        minimized[0] = false
+        show[0] = true
+    end
+end
+
+local function toggleMainHub()
+    if show[0] then
+        show[0] = false
+        minimized[0] = false
+    else
+        minimized[0] = false
+        show[0] = true
+    end
+end
+
+pcall(function()
+    math.randomseed((os.time() % 1000000000) + math.floor((os.clock() % 1) * 100000))
+    math.random(); math.random()
+end)
+
+pcall(Config.load)
+pcall(Logo.scan, false)
+
+if Fish then
+    Fish.writeLog("INFO", "=== NEKOHUB MODULAR " .. formatVer(HUB_VERSION) .. " LOADED ===")
+end
+
+local okEvt, errEvt = pcall(addEventHandler, "onSendPacket", function(id, bs)
+    if id == 207 and Fish then
+        local okCap, errCap = pcall(Fish.captureSyncPacket, bs)
+        if not okCap then Fish.writeLogThrottled("cap_err", 5, "ERROR", "captureSyncPacket: " .. tostring(errCap)) end
+    end
+end)
+if not okEvt and Fish then
+    Fish.writeLog("ERROR", "addEventHandler onSendPacket gagal: " .. tostring(errEvt))
+end
+
+local registeredCmds, cmdListForMsg = {}, {}
+local function regCmd(cmd, fn, showInMsg)
+    if not cmd or cmd == "" then return end
+    local key = cmd:lower()
+    if registeredCmds[key] then return end
+    registeredCmds[key] = true
+    sampRegisterChatCommand(cmd, fn)
+    if showInMsg then table.insert(cmdListForMsg, "/" .. cmd) end
+end
+
+regCmd(HUB_MAIN_CMD, toggleMainHub, true)
+regCmd(HUB_ALT_CMD, toggleMainHub, HUB_MAIN_CMD == nil)
+regCmd(HUB_FISH_CMD, function() openHubPage(1) end, true)
+regCmd(HUB_SWEEP_CMD, function() openHubPage(2) end, true)
+regCmd(HUB_PILOT_CMD, function() openHubPage(3) end, true)
+regCmd(HUB_MECH_CMD, function() openHubPage(4) end, true)
+
+local cmdMsg = (#cmdListForMsg > 0) and table.concat(cmdListForMsg, " | ") or "/hub"
+local hkMsg = (CAN_USE_HOTKEY and Hotkey.vk > 0) and (" | Key: " .. Hotkey.getKeyName(Hotkey.vk)) or ""
+sampAddChatMessage("[NekoHub " .. formatVer(HUB_VERSION) .. " Modular] Loaded! CMD: " .. cmdMsg .. hkMsg, 0xE6E6EB)
+
+pcall(addEventHandler, "onScriptTerminate", function(script)
+    if (not thisScript) or script == thisScript() then
+        if Sweep then pcall(Sweep.releaseDriveKeys) end
+        if Pilot then pcall(Pilot.releaseDriveKeys) end
+        if Mech then pcall(Mech.flush) end
+        pcall(Config.flush)
+    end
+end)
+
+while true do
+    wait(10)
+    local now = os.clock()
+    if not show[0] then hubWantTextInput = false end
+
+    if Fish then
+        Fish.mainTicks = Fish.mainTicks + 1
+        Fish.lastMainTime = os.time()
+        local okF, errF = pcall(Fish.tick)
+        if not okF then
+            Fish.mainErrCount = Fish.mainErrCount + 1
+            Fish.lastMainErr = tostring(errF)
+            Fish.lastSendStatus = "MAIN_ERR"
+            Fish.writeLogThrottled("main_err", 2, "ERROR", "FISH_LOOP_ERR: " .. Fish.lastMainErr)
         end
     end
 
-    -- Muat data lokal saat modul diinisialisasi
-    pcall(loadLogs)
-    local okRp, errRp = pcall(loadAutoRpList)
-    if not okRp then
-        Mech.rpStatus = "ERR: " .. tostring(errRp)
-        botNotify("{FF4444}[NekoHub Mech ERR]{FFFFFF} " .. tostring(errRp))
+    if Sweep and (now - Sweep.lastTickAt) >= 0.02 then
+        Sweep.lastTickAt = now
+        local okS, errS = pcall(Sweep.tick)
+        if not okS then
+            Sweep.errCount = Sweep.errCount + 1
+            Sweep.lastErr = tostring(errS)
+            Sweep.lastAiLog = "ERR: " .. shortText(Sweep.lastErr, 28)
+        end
     end
 
-    return Mech
+    if Pilot and (now - Pilot.lastTickAt) >= 0.02 then
+        Pilot.lastTickAt = now
+        local okP, errP = pcall(Pilot.tick)
+        if not okP then
+            Pilot.errCount = Pilot.errCount + 1
+            Pilot.lastErr = tostring(errP)
+            Pilot.lastLog = "ERR: " .. shortText(Pilot.lastErr, 28)
+        end
+    end
+
+    if Mech then
+        pcall(Mech.tick)
+    end
+
+    pcall(Hotkey.tick, now)
+    pcall(AntiAfk.tick, now)
+    pcall(Config.tick)
 end
