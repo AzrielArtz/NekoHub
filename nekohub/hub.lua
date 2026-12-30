@@ -1,5 +1,6 @@
 -- nekohub/hub.lua
--- Core Hub: shared helpers, Config, UI frame, samp.events, module loader, auto-updater, anti-afk (auto /afk), main loop.
+-- Core Hub: shared helpers, Config, UI frame, samp.events, module loader, auto-updater,
+-- anti-afk (auto /afk), PC shortcut hotkey, mobile-friendly UI scaling & custom resize grip.
 local loaderEnv = ... or {}
 
 local imgui  = require "mimgui"
@@ -21,6 +22,14 @@ local CONFIG_FILE_NAME = "lunar_pride_hub.cfg"
 local AL_DPI_SCALE = tonumber(MONET_DPI_SCALE) or 1.0
 if AL_DPI_SCALE <= 0 then AL_DPI_SCALE = 1.0 end
 
+-- Deteksi platform sederhana (MonetLoader Android vs MoonLoader PC Windows)
+local IS_WINDOWS = (package and package.config and package.config:sub(1, 1) == "\\") or false
+local IS_ANDROID = (MONET_DPI_SCALE ~= nil) or (not IS_WINDOWS)
+local IS_PC      = not IS_ANDROID
+
+-- ============================================================
+-- HELPER DASAR
+-- ============================================================
 local function stripColors(s)
     return tostring(s or ""):gsub("{%x%x%x%x%x%x}", "")
 end
@@ -74,6 +83,12 @@ local function parseIntClamped(val, defaultVal, lo, hi)
     local n = tonumber(trim(val))
     if not n then return defaultVal end
     return clamp(math.floor(n + 0.5), lo, hi)
+end
+
+local function parseFloatClamped(val, defaultVal, lo, hi)
+    local n = tonumber(trim(val))
+    if not n or n ~= n then return defaultVal end
+    return clamp(n, lo, hi)
 end
 
 local function resolveWorkFilePath(fileName)
@@ -136,6 +151,94 @@ local function itemEditFinished()
     return false
 end
 
+-- ============================================================
+-- KONFIGURASI UI, SKALA, FONT, SCROLLBAR, RESIZE & TOUCH HP
+-- ============================================================
+local DEFAULT_UI_CFG = {
+    touchMode      = IS_ANDROID,
+    uiScale        = IS_ANDROID and 1.15 or 1.00,
+    fontScale      = IS_ANDROID and 1.15 or 1.00,
+    scrollbarSize  = IS_ANDROID and 24 or 14,
+    resizeIconSize = IS_ANDROID and 32 or 20,
+    winWDp         = IS_ANDROID and 385 or 395,
+    winHDp         = IS_ANDROID and 560 or 540,
+}
+
+local UiCfg = {
+    touchMode      = imgui.new.bool(DEFAULT_UI_CFG.touchMode),
+    uiScale        = imgui.new.float(DEFAULT_UI_CFG.uiScale),
+    fontScale      = imgui.new.float(DEFAULT_UI_CFG.fontScale),
+    scrollbarSize  = imgui.new.int(DEFAULT_UI_CFG.scrollbarSize),
+    resizeIconSize = imgui.new.int(DEFAULT_UI_CFG.resizeIconSize),
+    winWDp         = DEFAULT_UI_CFG.winWDp,
+    winHDp         = DEFAULT_UI_CFG.winHDp,
+}
+
+local ResizeState = {
+    active             = false,
+    startMouseX        = 0,
+    startMouseY        = 0,
+    startWinW          = 0,
+    startWinH          = 0,
+    pendingSize        = nil,
+    pendingCenter      = false,
+    needsInitialApply  = true,
+}
+
+local function getEffScale()
+    return AL_DPI_SCALE * clamp(UiCfg.uiScale[0], 0.85, 1.60)
+end
+
+local function getBtnHeight(baseH)
+    local S = getEffScale()
+    local target = (baseH or 30) * S
+    if UiCfg.touchMode[0] then
+        local touchMin = math.max(36 * S, (imgui.GetFrameHeight and imgui.GetFrameHeight() or (30 * S)) + (6 * S))
+        if target < touchMin then target = touchMin end
+    end
+    local fontMin = (imgui.GetTextLineHeight and imgui.GetTextLineHeight() or (14 * AL_DPI_SCALE))
+        + ((imgui.GetStyle and imgui.GetStyle().FramePadding.y * 2) or (12 * S))
+        + (2 * AL_DPI_SCALE)
+    if target < fontMin then target = fontMin end
+    return target
+end
+
+local function applyUiPreset(presetName)
+    if presetName == "pc" then
+        UiCfg.touchMode[0]      = false
+        UiCfg.uiScale[0]        = 1.00
+        UiCfg.fontScale[0]      = 1.00
+        UiCfg.scrollbarSize[0]  = 14
+        UiCfg.resizeIconSize[0] = 20
+        UiCfg.winWDp            = 400
+        UiCfg.winHDp            = 540
+    elseif presetName == "hp_normal" then
+        UiCfg.touchMode[0]      = true
+        UiCfg.uiScale[0]        = 1.15
+        UiCfg.fontScale[0]      = 1.15
+        UiCfg.scrollbarSize[0]  = 24
+        UiCfg.resizeIconSize[0] = 32
+        UiCfg.winWDp            = 385
+        UiCfg.winHDp            = 560
+    elseif presetName == "hp_big" then
+        UiCfg.touchMode[0]      = true
+        UiCfg.uiScale[0]        = 1.30
+        UiCfg.fontScale[0]      = 1.28
+        UiCfg.scrollbarSize[0]  = 30
+        UiCfg.resizeIconSize[0] = 40
+        UiCfg.winWDp            = 420
+        UiCfg.winHDp            = 600
+    end
+    ResizeState.pendingSize = { w = UiCfg.winWDp * AL_DPI_SCALE, h = UiCfg.winHDp * AL_DPI_SCALE }
+end
+
+local function resetPanelGeometry()
+    UiCfg.winWDp = DEFAULT_UI_CFG.winWDp
+    UiCfg.winHDp = DEFAULT_UI_CFG.winHDp
+    ResizeState.pendingSize = { w = UiCfg.winWDp * AL_DPI_SCALE, h = UiCfg.winHDp * AL_DPI_SCALE }
+    ResizeState.pendingCenter = true
+end
+
 local function drawSelectButton(label, selected, width, height)
     if selected then
         imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.85, 0.20, 0.50, 1.0))
@@ -146,20 +249,153 @@ local function drawSelectButton(label, selected, width, height)
         imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.40, 0.12, 0.26, 1.0))
         imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.55, 0.16, 0.36, 1.0))
     end
-    local clicked = imgui.Button(label, imgui.ImVec2(width, (height or 28) * AL_DPI_SCALE))
+    local clicked = imgui.Button(label, imgui.ImVec2(width, getBtnHeight(height or 28)))
     imgui.PopStyleColor(3)
     return clicked
+end
+
+-- Auto-sizing card agar teks/tombol tidak terpotong saat font & UI diperbesar
+local cardHeights = {}
+local function beginAutoCard(id, minH)
+    local S = getEffScale()
+    local h = cardHeights[id] or (minH or (115 * S))
+    local flags = (imgui.WindowFlags and imgui.WindowFlags.NoScrollbar or 0)
+        + (imgui.WindowFlags and imgui.WindowFlags.NoScrollWithMouse or 0)
+    imgui.BeginChild(id, imgui.ImVec2(-1, h), true, flags)
+    return imgui.GetCursorPosY()
+end
+
+local function endAutoCard(id, startY)
+    local endY = imgui.GetCursorPosY()
+    local style = imgui.GetStyle()
+    local padY = style and style.WindowPadding.y or (8 * AL_DPI_SCALE)
+    local spY  = style and style.ItemSpacing.y or (6 * AL_DPI_SCALE)
+    local contentH = (endY - startY) + (padY * 2) - (spY * 0.35) + (4 * AL_DPI_SCALE)
+    if contentH < 44 * AL_DPI_SCALE then contentH = 44 * AL_DPI_SCALE end
+    cardHeights[id] = contentH
+    imgui.EndChild()
+end
+
+-- ============================================================
+-- SHORTCUT BUKA / TUTUP PANEL UNTUK PC (MOONLOADER)
+-- ============================================================
+local VK_NAMES = {
+    [0x09] = "TAB",
+    [0x14] = "CAPS",
+    [0x20] = "SPACE",
+    [0x21] = "PGUP",
+    [0x22] = "PGDN",
+    [0x23] = "END",
+    [0x24] = "HOME",
+    [0x2D] = "INS",
+    [0x2E] = "DEL",
+    [0x60] = "NUM0", [0x61] = "NUM1", [0x62] = "NUM2", [0x63] = "NUM3", [0x64] = "NUM4",
+    [0x65] = "NUM5", [0x66] = "NUM6", [0x67] = "NUM7", [0x68] = "NUM8", [0x69] = "NUM9",
+    [0x6A] = "NUM*", [0x6B] = "NUM+", [0x6D] = "NUM-", [0x6E] = "NUM.", [0x6F] = "NUM/",
+    [0x70] = "F1",  [0x71] = "F2",  [0x72] = "F3",  [0x73] = "F4",
+    [0x74] = "F5",  [0x75] = "F6",  [0x76] = "F7",  [0x77] = "F8",
+    [0x78] = "F9",  [0x79] = "F10", [0x7A] = "F11", [0x7B] = "F12",
+    [0xBA] = ";", [0xBB] = "=", [0xBC] = ",", [0xBD] = "-",
+    [0xBE] = ".", [0xBF] = "/", [0xC0] = "~",
+    [0xDB] = "[", [0xDC] = "\\", [0xDD] = "]", [0xDE] = "'",
+}
+for code = 0x30, 0x39 do VK_NAMES[code] = string.char(code) end
+for code = 0x41, 0x5A do VK_NAMES[code] = string.char(code) end
+
+local VK_CAPTURE_LIST = {}
+for code = 0x70, 0x7B do table.insert(VK_CAPTURE_LIST, code) end -- F1..F12
+for _, code in ipairs({ 0x2D, 0x2E, 0x24, 0x23, 0x21, 0x22, 0xC0, 0x09, 0x14, 0x20 }) do
+    table.insert(VK_CAPTURE_LIST, code)
+end
+for code = 0x30, 0x39 do table.insert(VK_CAPTURE_LIST, code) end
+for code = 0x41, 0x5A do table.insert(VK_CAPTURE_LIST, code) end
+for code = 0x60, 0x6F do
+    if VK_NAMES[code] then table.insert(VK_CAPTURE_LIST, code) end
+end
+for _, code in ipairs({ 0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xDB, 0xDC, 0xDD, 0xDE }) do
+    table.insert(VK_CAPTURE_LIST, code)
+end
+
+local VK_CTRL   = 0x11
+local VK_ALT    = 0x12
+local VK_SHIFT  = 0x10
+local VK_ESCAPE = 0x1B
+
+local PcHotkey = {
+    enabled            = imgui.new.bool(true),
+    vk                 = 0x71, -- default: F2
+    ctrl               = imgui.new.bool(false),
+    alt                = imgui.new.bool(false),
+    shift              = imgui.new.bool(false),
+    capturing          = false,
+    captureStartAt     = 0,
+    captureWaitRelease = false,
+    prevDown           = false,
+    statusText         = "Siap",
+}
+
+local function getVkName(vk)
+    return VK_NAMES[vk] or string.format("VK_%02X", tonumber(vk) or 0)
+end
+
+local function getHotkeyLabel()
+    local parts = {}
+    if PcHotkey.ctrl[0] then table.insert(parts, "Ctrl") end
+    if PcHotkey.alt[0] then table.insert(parts, "Alt") end
+    if PcHotkey.shift[0] then table.insert(parts, "Shift") end
+    table.insert(parts, getVkName(PcHotkey.vk))
+    return table.concat(parts, " + ")
+end
+
+local function isKeyDownSafe(vk)
+    if type(isKeyDown) ~= "function" then return false end
+    local ok, down = pcall(isKeyDown, vk)
+    return ok and (down == true)
+end
+
+local function isInputBlockedForHotkey()
+    if sampIsChatInputActive then
+        local ok, r = pcall(sampIsChatInputActive)
+        if ok and r then return true end
+    end
+    if sampIsDialogActive then
+        local ok, r = pcall(sampIsDialogActive)
+        if ok and r then return true end
+    end
+    if isSampfuncsConsoleActive then
+        local ok, r = pcall(isSampfuncsConsoleActive)
+        if ok and r then return true end
+    end
+    if isPauseMenuActive then
+        local ok, r = pcall(isPauseMenuActive)
+        if ok and r then return true end
+    end
+    local okIo, wantText = pcall(function() return imgui.GetIO().WantTextInput end)
+    if okIo and wantText then return true end
+    return false
+end
+
+local function resetPcHotkeyDefaults()
+    PcHotkey.enabled[0]          = true
+    PcHotkey.vk                  = 0x71 -- F2
+    PcHotkey.ctrl[0]             = false
+    PcHotkey.alt[0]              = false
+    PcHotkey.shift[0]            = false
+    PcHotkey.capturing           = false
+    PcHotkey.captureWaitRelease  = false
+    PcHotkey.prevDown            = false
+    PcHotkey.statusText          = "Siap"
 end
 
 -- ============================================================
 -- ANTI-AFK (AUTO CMD /afk <kode> + OPSIONAL BOLAK-BALIK)
 -- ============================================================
 local AntiAfk = {
-    enabled     = imgui.new.bool(false),
-    autoCmd     = imgui.new.bool(true),
-    autoMove    = imgui.new.bool(false),
-    interval    = imgui.new.int(60),
-    duration    = imgui.new.int(300),
+    enabled     = imgui.new.bool(false), -- default OFF saat load
+    autoCmd     = imgui.new.bool(true),  -- otomatis kirim /afk <kode>
+    autoMove    = imgui.new.bool(false), -- opsional: gerak bolak-balik
+    interval    = imgui.new.int(60),     -- detik (untuk gerak bolak-balik)
+    duration    = imgui.new.int(300),    -- ms (untuk gerak bolak-balik)
     stepBack    = false,
     nextTick    = 0,
     stepping    = false,
@@ -186,6 +422,7 @@ function AntiAfk.checkText(text)
     local clean = stripGtaTags(text):lower()
     if clean == "" then return end
 
+    -- Deteksi kode: "type /afk 6279 to leave afk mode"
     local code = clean:match("/afk%s+(%d+)")
     if not code then return end
 
@@ -199,6 +436,7 @@ function AntiAfk.checkText(text)
     AntiAfk.statusText = "Deteksi kode: /afk " .. code
 
     lua_thread.create(function()
+        -- Jeda acak singkat biar tidak terlihat instan seperti bot
         wait(math.random(1200, 2200))
         if AntiAfk.enabled[0] and AntiAfk.autoCmd[0] then
             sampSendChat("/afk " .. code)
@@ -362,6 +600,7 @@ if modDir:sub(-1) ~= "/" and modDir:sub(-1) ~= "\\" then modDir = modDir .. "/" 
 
 local show = imgui.new.bool(false)
 local activePage = 0
+local lastActivePage = -1
 
 local Fish, Sweep, Pilot, Mech
 local modErrors = {}
@@ -384,7 +623,12 @@ local Config = {
 local ctx = {
     imgui = imgui,
     ffi = ffi,
-    dpi = AL_DPI_SCALE,
+    dpi = getEffScale(),
+    getUiScale = getEffScale,
+    isAndroid = IS_ANDROID,
+    isTouchMode = function() return UiCfg.touchMode[0] end,
+    beginAutoCard = beginAutoCard,
+    endAutoCard = endAutoCard,
     modDir = modDir,
     stripColors = stripColors,
     trim = trim,
@@ -804,6 +1048,18 @@ function Config.serialize()
         "antiafk_automove = " .. (AntiAfk.autoMove[0] and "true" or "false"),
         "antiafk_interval = " .. tostring(clamp(AntiAfk.interval[0], 15, 300)),
         "antiafk_duration = " .. tostring(clamp(AntiAfk.duration[0], 150, 800)),
+        "pc_hotkey_enabled = " .. (PcHotkey.enabled[0] and "true" or "false"),
+        "pc_hotkey_vk = " .. tostring(math.floor(PcHotkey.vk)),
+        "pc_hotkey_ctrl = " .. (PcHotkey.ctrl[0] and "true" or "false"),
+        "pc_hotkey_alt = " .. (PcHotkey.alt[0] and "true" or "false"),
+        "pc_hotkey_shift = " .. (PcHotkey.shift[0] and "true" or "false"),
+        "ui_touch_mode = " .. (UiCfg.touchMode[0] and "true" or "false"),
+        string.format("ui_scale = %.2f", clamp(UiCfg.uiScale[0], 0.85, 1.60)),
+        string.format("ui_font_scale = %.2f", clamp(UiCfg.fontScale[0], 0.85, 1.60)),
+        "ui_scrollbar_size = " .. tostring(clamp(UiCfg.scrollbarSize[0], 10, 36)),
+        "ui_resize_icon_size = " .. tostring(clamp(UiCfg.resizeIconSize[0], 18, 48)),
+        "ui_win_w_dp = " .. tostring(math.floor(UiCfg.winWDp + 0.5)),
+        "ui_win_h_dp = " .. tostring(math.floor(UiCfg.winHDp + 0.5)),
     }
     for _, mod in ipairs({ Fish, Sweep, Pilot, Mech }) do
         if mod and mod.getConfigLines then
@@ -866,6 +1122,7 @@ function Config.flush()
 end
 
 function Config.tick()
+    if ResizeState.active then return end
     local now = os.clock()
     if Config.dirty then
         if (now - Config.dirtyAt) >= Config.SAVE_DEBOUNCE_SEC then
@@ -918,6 +1175,48 @@ function Config.load()
         AntiAfk.duration[0] = parseIntClamped(parsed.antiafk_duration, 300, 150, 800)
     end
 
+    if parsed.pc_hotkey_enabled ~= nil then
+        PcHotkey.enabled[0] = parseBoolStr(parsed.pc_hotkey_enabled, true)
+    end
+    if parsed.pc_hotkey_vk then
+        local loadedVk = parseIntClamped(parsed.pc_hotkey_vk, 0x71, 0x08, 0xFE)
+        if VK_NAMES[loadedVk] then
+            PcHotkey.vk = loadedVk
+        end
+    end
+    if parsed.pc_hotkey_ctrl ~= nil then
+        PcHotkey.ctrl[0] = parseBoolStr(parsed.pc_hotkey_ctrl, false)
+    end
+    if parsed.pc_hotkey_alt ~= nil then
+        PcHotkey.alt[0] = parseBoolStr(parsed.pc_hotkey_alt, false)
+    end
+    if parsed.pc_hotkey_shift ~= nil then
+        PcHotkey.shift[0] = parseBoolStr(parsed.pc_hotkey_shift, false)
+    end
+
+    if parsed.ui_touch_mode ~= nil then
+        UiCfg.touchMode[0] = parseBoolStr(parsed.ui_touch_mode, DEFAULT_UI_CFG.touchMode)
+    end
+    if parsed.ui_scale then
+        UiCfg.uiScale[0] = parseFloatClamped(parsed.ui_scale, DEFAULT_UI_CFG.uiScale, 0.85, 1.60)
+    end
+    if parsed.ui_font_scale then
+        UiCfg.fontScale[0] = parseFloatClamped(parsed.ui_font_scale, DEFAULT_UI_CFG.fontScale, 0.85, 1.60)
+    end
+    if parsed.ui_scrollbar_size then
+        UiCfg.scrollbarSize[0] = parseIntClamped(parsed.ui_scrollbar_size, DEFAULT_UI_CFG.scrollbarSize, 10, 36)
+    end
+    if parsed.ui_resize_icon_size then
+        UiCfg.resizeIconSize[0] = parseIntClamped(parsed.ui_resize_icon_size, DEFAULT_UI_CFG.resizeIconSize, 18, 48)
+    end
+    if parsed.ui_win_w_dp then
+        UiCfg.winWDp = parseIntClamped(parsed.ui_win_w_dp, DEFAULT_UI_CFG.winWDp, 260, 1200)
+    end
+    if parsed.ui_win_h_dp then
+        UiCfg.winHDp = parseIntClamped(parsed.ui_win_h_dp, DEFAULT_UI_CFG.winHDp, 240, 1000)
+    end
+    ResizeState.needsInitialApply = true
+
     for _, mod in ipairs({ Fish, Sweep, Pilot, Mech }) do
         if mod and mod.loadConfig then pcall(mod.loadConfig, parsed) end
     end
@@ -931,6 +1230,13 @@ function Config.resetDefaults()
     AntiAfk.autoMove[0] = false
     AntiAfk.interval[0] = 60
     AntiAfk.duration[0] = 300
+    resetPcHotkeyDefaults()
+    UiCfg.touchMode[0]      = DEFAULT_UI_CFG.touchMode
+    UiCfg.uiScale[0]        = DEFAULT_UI_CFG.uiScale
+    UiCfg.fontScale[0]      = DEFAULT_UI_CFG.fontScale
+    UiCfg.scrollbarSize[0]  = DEFAULT_UI_CFG.scrollbarSize
+    UiCfg.resizeIconSize[0] = DEFAULT_UI_CFG.resizeIconSize
+    resetPanelGeometry()
     for _, mod in ipairs({ Fish, Sweep, Pilot, Mech }) do
         if mod and mod.resetConfig then pcall(mod.resetConfig) end
     end
@@ -942,39 +1248,38 @@ end
 -- DASHBOARD HOME
 -- ============================================================
 local function drawHomeTab()
+    local S = getEffScale()
     imgui.TextColored(imgui.ImVec4(1.0, 0.38, 0.68, 1.0), "DASHBOARD MODUL (MODULAR BETA)")
-    imgui.TextDisabled("Pilih modul di bawah atau gunakan tab di atas.")
+    imgui.TextDisabled("Pilih modul di bawah atau gunakan tab navigasi.")
     imgui.Spacing()
 
-    local style = imgui.GetStyle()
-    local lineH = imgui.GetTextLineHeightWithSpacing()
-    local padY  = style.WindowPadding.y
-    local spX   = style.ItemSpacing.x
-    local cardH = math.max(96 * AL_DPI_SCALE, lineH * 3 + 34 * AL_DPI_SCALE + padY * 2)
-    local errCardH = math.max(54 * AL_DPI_SCALE, lineH * 2 + padY * 2)
-
     local function drawCard(name, title, titleCol, mod, pageIdx, line1, line2, idPrefix)
-        imgui.BeginChild("##card_" .. idPrefix, imgui.ImVec2(-1, mod and cardH or errCardH), true)
+        local sy = beginAutoCard("##card_" .. idPrefix, 125 * S)
         imgui.TextColored(titleCol, title)
         imgui.SameLine()
         if mod then
-            imgui.TextColored(mod.enabled and imgui.ImVec4(0.35, 1.0, 0.55, 1.0) or imgui.ImVec4(1.0, 0.35, 0.40, 1.0), mod.enabled and "● ACTIVE" or "● OFF")
-            imgui.TextDisabled(line1)
+            imgui.TextColored(
+                mod.enabled and imgui.ImVec4(0.35, 1.0, 0.55, 1.0) or imgui.ImVec4(1.0, 0.35, 0.40, 1.0),
+                mod.enabled and "● ACTIVE" or "● OFF"
+            )
+            imgui.TextWrapped(line1)
             imgui.TextDisabled(line2)
             imgui.Spacing()
-            local bw = math.max(40 * AL_DPI_SCALE, (imgui.GetContentRegionAvail().x - spX) / 2)
-            if imgui.Button(mod.enabled and ("MATIKAN##t_" .. idPrefix) or ("NYALAKAN##t_" .. idPrefix), imgui.ImVec2(bw, 26 * AL_DPI_SCALE)) then
+            local sp = imgui.GetStyle().ItemSpacing.x
+            local bw = (imgui.GetContentRegionAvail().x - sp) / 2
+            local bh = getBtnHeight(32)
+            if imgui.Button(mod.enabled and ("MATIKAN##t_" .. idPrefix) or ("NYALAKAN##t_" .. idPrefix), imgui.ImVec2(bw, bh)) then
                 mod.toggle()
             end
             imgui.SameLine()
-            if imgui.Button("BUKA PANEL##o_" .. idPrefix, imgui.ImVec2(bw, 26 * AL_DPI_SCALE)) then
+            if imgui.Button("BUKA PANEL##o_" .. idPrefix, imgui.ImVec2(bw, bh)) then
                 activePage = pageIdx
             end
         else
             imgui.TextColored(imgui.ImVec4(1.0, 0.4, 0.4, 1.0), "● ERR LOAD")
             imgui.TextDisabled(shortText(modErrors[name] or "Modul tidak ditemukan", 42))
         end
-        imgui.EndChild()
+        endAutoCard("##card_" .. idPrefix, sy)
         imgui.Spacing()
     end
 
@@ -998,7 +1303,7 @@ local function drawHomeTab()
         Mech and string.format("Log: %d Comp | %d Mat", Mech.totalLoggedComp, Mech.totalLoggedMat) or "-",
         "m")
 
-    if imgui.Button("MATIKAN SEMUA SCRIPT##hub_stopall", imgui.ImVec2(-1, 32 * AL_DPI_SCALE)) then
+    if imgui.Button("MATIKAN SEMUA SCRIPT##hub_stopall", imgui.ImVec2(-1, getBtnHeight(36))) then
         if Fish then Fish.turnOff() end
         if Sweep then Sweep.turnOff() end
         if Pilot then Pilot.turnOff("Dihentikan (Matikan Semua)") end
@@ -1008,20 +1313,18 @@ local function drawHomeTab()
 end
 
 -- ============================================================
--- MENU SETTING (ANTI-AFK AUTO /afk, CONFIG, UPDATE GITHUB)
+-- MENU: SETTING (ANTI-AFK, SHORTCUT PC, UI/TOUCH HP, CONFIG, UPDATE)
 -- ============================================================
 local function drawSettingTab()
+    local S = getEffScale()
+    local sp = imgui.GetStyle().ItemSpacing.x
+
     imgui.TextColored(imgui.ImVec4(1.0, 0.38, 0.68, 1.0), "SETTING & UTILITAS")
-    imgui.TextDisabled("Atur Anti-AFK, konfigurasi otomatis, dan update GitHub.")
+    imgui.TextDisabled("Atur Anti-AFK, shortcut PC, ukuran UI/sentuh HP, config & update.")
     imgui.Spacing()
 
-    local style = imgui.GetStyle()
-    local lineH = imgui.GetTextLineHeightWithSpacing()
-    local frameH = imgui.GetFrameHeightWithSpacing()
-    local extraRows = AntiAfk.autoMove[0] and (frameH * 2) or 0
-    local cardH = lineH * 3 + frameH * 3 + extraRows + style.WindowPadding.y * 2 + 10 * AL_DPI_SCALE
-
-    imgui.BeginChild("##card_antiafk", imgui.ImVec2(-1, cardH), true)
+    -- ===== ANTI-AFK =====
+    local syAfk = beginAutoCard("##card_antiafk", 180 * S)
     imgui.TextColored(imgui.ImVec4(0.45, 0.90, 1.0, 1.0), "ANTI-AFK (AUTO /afk)")
     imgui.SameLine()
     imgui.TextColored(
@@ -1048,21 +1351,154 @@ local function drawSettingTab()
     end
 
     if AntiAfk.autoMove[0] then
-        if imgui.SliderInt("Interval (dtk)##aafk_int", AntiAfk.interval, 15, 300) then
+        imgui.Text("Interval gerak (detik)")
+        imgui.SetNextItemWidth(-1)
+        if imgui.SliderInt("##aafk_int", AntiAfk.interval, 15, 300, "%d dtk") then
             Config.markDirty()
         end
-        if imgui.SliderInt("Durasi (ms)##aafk_dur", AntiAfk.duration, 150, 800) then
+        imgui.Text("Durasi langkah (ms)")
+        imgui.SetNextItemWidth(-1)
+        if imgui.SliderInt("##aafk_dur", AntiAfk.duration, 150, 800, "%d ms") then
             Config.markDirty()
         end
     end
 
     imgui.TextDisabled("Status: " .. tostring(AntiAfk.statusText))
     imgui.TextDisabled(string.format("Kode terakhir: %s | Terkirim: %dx", tostring(AntiAfk.lastCode), AntiAfk.cmdCount))
-    imgui.EndChild()
+    endAutoCard("##card_antiafk", syAfk)
+    imgui.Spacing()
+
+    -- ===== SHORTCUT BUKA PANEL (PC) =====
+    local syHk = beginAutoCard("##card_pchotkey", 180 * S)
+    imgui.TextColored(imgui.ImVec4(1.0, 0.78, 0.28, 1.0), "SHORTCUT BUKA PANEL (PC)")
+    imgui.SameLine()
+    imgui.TextColored(
+        PcHotkey.enabled[0] and imgui.ImVec4(0.35, 1.0, 0.55, 1.0) or imgui.ImVec4(1.0, 0.35, 0.40, 1.0),
+        PcHotkey.enabled[0] and "● ON" or "● OFF"
+    )
+    imgui.Separator()
+
+    imgui.TextDisabled("Platform: " .. (IS_PC and "PC (MoonLoader)" or "Mobile (Android)"))
+    if not IS_PC then
+        imgui.TextDisabled("Berfungsi saat dipakai di PC / keyboard fisik.")
+    end
+
+    if imgui.Checkbox("Aktifkan Shortcut PC##hk_en", PcHotkey.enabled) then
+        PcHotkey.prevDown = false
+        Config.markDirty()
+    end
+
+    imgui.Text("Tombol aktif:")
+    imgui.SameLine()
+    imgui.TextColored(imgui.ImVec4(0.45, 0.90, 1.0, 1.0), "[ " .. getHotkeyLabel() .. " ]")
+
+    if imgui.Checkbox("Ctrl##hk_ctrl", PcHotkey.ctrl) then Config.markDirty() end
+    imgui.SameLine()
+    if imgui.Checkbox("Alt##hk_alt", PcHotkey.alt) then Config.markDirty() end
+    imgui.SameLine()
+    if imgui.Checkbox("Shift##hk_shift", PcHotkey.shift) then Config.markDirty() end
+
+    local rebindLabel = PcHotkey.capturing
+        and "TEKAN TOMBOL BARU... (ESC = Batal)##hk_bind"
+        or "UBAH TOMBOL HOTKEY##hk_bind"
+    if drawSelectButton(rebindLabel, PcHotkey.capturing, -1, 34) then
+        if PcHotkey.capturing then
+            PcHotkey.capturing = false
+            PcHotkey.statusText = "Dibatalkan"
+        else
+            PcHotkey.capturing          = true
+            PcHotkey.captureStartAt     = os.clock()
+            PcHotkey.captureWaitRelease = true
+            PcHotkey.statusText         = "Menunggu tombol keyboard..."
+        end
+    end
+
+    imgui.TextDisabled("Preset cepat:")
+    local hkPresets = {
+        { label = "F2",   vk = 0x71 },
+        { label = "F3",   vk = 0x72 },
+        { label = "INS",  vk = 0x2D },
+        { label = "HOME", vk = 0x24 },
+        { label = "~",    vk = 0xC0 },
+    }
+    local pBtnW = (imgui.GetContentRegionAvail().x - sp * (#hkPresets - 1)) / #hkPresets
+    for idx, p in ipairs(hkPresets) do
+        if idx > 1 then imgui.SameLine() end
+        if drawSelectButton(p.label .. "##hkp_" .. idx, (PcHotkey.vk == p.vk), pBtnW, 30) then
+            PcHotkey.vk = p.vk
+            PcHotkey.capturing = false
+            PcHotkey.prevDown = false
+            PcHotkey.statusText = "Preset: " .. p.label
+            Config.markDirty()
+        end
+    end
+    imgui.TextDisabled("Status: " .. tostring(PcHotkey.statusText))
+    endAutoCard("##card_pchotkey", syHk)
+    imgui.Spacing()
+
+    -- ===== TAMPILAN, UKURAN UI, FONT, SCROLLBAR & SENTUH HP =====
+    local syUi = beginAutoCard("##card_uiscale", 290 * S)
+    imgui.TextColored(imgui.ImVec4(1.0, 0.38, 0.68, 1.0), "TAMPILAN & SENTUH HP (MOBILE)")
+    imgui.Separator()
+
+    imgui.TextDisabled("Preset cepat:")
+    local uW = (imgui.GetContentRegionAvail().x - sp * 2) / 3
+    if drawSelectButton("PC##uip_pc", (not UiCfg.touchMode[0] and math.abs(UiCfg.uiScale[0] - 1.00) < 0.04), uW, 32) then
+        applyUiPreset("pc")
+        Config.markDirty()
+    end
+    imgui.SameLine()
+    if drawSelectButton("HP NORMAL##uip_hpn", (UiCfg.touchMode[0] and math.abs(UiCfg.uiScale[0] - 1.15) < 0.05), uW, 32) then
+        applyUiPreset("hp_normal")
+        Config.markDirty()
+    end
+    imgui.SameLine()
+    if drawSelectButton("HP BESAR##uip_hpb", (UiCfg.touchMode[0] and UiCfg.uiScale[0] >= 1.25), uW, 32) then
+        applyUiPreset("hp_big")
+        Config.markDirty()
+    end
+
+    if imgui.Checkbox("Mode Sentuh HP (Touch Friendly)##ui_touch", UiCfg.touchMode) then
+        Config.markDirty()
+    end
+
+    imgui.Text("Skala UI & Tombol")
+    imgui.SetNextItemWidth(-1)
+    if imgui.SliderFloat("##ui_scale", UiCfg.uiScale, 0.85, 1.60, "%.2fx") then
+        Config.markDirty()
+    end
+
+    imgui.Text("Ukuran Font")
+    imgui.SetNextItemWidth(-1)
+    if imgui.SliderFloat("##ui_font_scale", UiCfg.fontScale, 0.85, 1.60, "%.2fx") then
+        Config.markDirty()
+    end
+
+    imgui.Text("Lebar Scrollbar")
+    imgui.SetNextItemWidth(-1)
+    if imgui.SliderInt("##ui_sb_size", UiCfg.scrollbarSize, 10, 36, "%d px") then
+        Config.markDirty()
+    end
+
+    imgui.Text("Ukuran Ikon Resize (Pojok Kanan Bawah)")
+    imgui.SetNextItemWidth(-1)
+    if imgui.SliderInt("##ui_rs_size", UiCfg.resizeIconSize, 18, 48, "%d px") then
+        Config.markDirty()
+    end
 
     imgui.Spacing()
-    imgui.Separator()
+    if imgui.Button("RESET UKURAN & POSISI PANEL##ui_reset_geo", imgui.ImVec2(-1, getBtnHeight(34))) then
+        resetPanelGeometry()
+        Config.markDirty()
+    end
+    imgui.TextDisabled("Tip: Geser ikon garis miring di pojok kanan bawah untuk resize.")
+    endAutoCard("##card_uiscale", syUi)
+    imgui.Spacing()
+
+    -- ===== KONFIGURASI OTOMATIS =====
+    local syCfg = beginAutoCard("##card_cfg", 120 * S)
     imgui.TextColored(imgui.ImVec4(1.0, 0.38, 0.68, 1.0), "KONFIGURASI OTOMATIS")
+    imgui.Separator()
     if Config.dirty then
         imgui.TextColored(imgui.ImVec4(1.0, 0.78, 0.28, 1.0), "Auto-Save: Menyimpan perubahan...")
     elseif Config.saveOk then
@@ -1074,13 +1510,19 @@ local function drawSettingTab()
 
     local nowClk = os.clock()
     local confirmReset = nowClk < Config.resetConfirmUntil
-    if imgui.Button(confirmReset and "KLIK LAGI: RESET DEFAULT##hub_resetcfg" or "RESET SETTING KE DEFAULT##hub_resetcfg", imgui.ImVec2(-1, 26 * AL_DPI_SCALE)) then
+    if imgui.Button(
+        confirmReset and "KLIK LAGI: RESET DEFAULT##hub_resetcfg" or "RESET SETTING KE DEFAULT##hub_resetcfg",
+        imgui.ImVec2(-1, getBtnHeight(34))
+    ) then
         if confirmReset then Config.resetDefaults() else Config.resetConfirmUntil = nowClk + 3.0 end
     end
-
+    endAutoCard("##card_cfg", syCfg)
     imgui.Spacing()
-    imgui.Separator()
+
+    -- ===== UPDATE GITHUB =====
+    local syUpd = beginAutoCard("##card_upd", 120 * S)
     imgui.TextColored(imgui.ImVec4(0.45, 0.90, 1.0, 1.0), "UPDATE GITHUB")
+    imgui.Separator()
     imgui.TextDisabled("Hub Lokal: " .. formatVer(HUB_VERSION) .. " | Remote: " .. shortText(Updater.remoteVer, 24))
     if Updater.busy then
         imgui.TextColored(imgui.ImVec4(1.0, 0.78, 0.28, 1.0), "Status: " .. tostring(Updater.statusText))
@@ -1089,9 +1531,13 @@ local function drawSettingTab()
     else
         imgui.TextColored(imgui.ImVec4(1.0, 0.40, 0.40, 1.0), "Status: " .. tostring(Updater.statusText))
     end
-    if imgui.Button(Updater.busy and "SEDANG UPDATE...##hub_upd" or "CEK & UPDATE GITHUB##hub_upd", imgui.ImVec2(-1, 28 * AL_DPI_SCALE)) then
+    if imgui.Button(
+        Updater.busy and "SEDANG UPDATE...##hub_upd" or "CEK & UPDATE GITHUB##hub_upd",
+        imgui.ImVec2(-1, getBtnHeight(34))
+    ) then
         Updater.checkAndUpdate()
     end
+    endAutoCard("##card_upd", syUpd)
 end
 
 -- ============================================================
@@ -1190,27 +1636,116 @@ function sampev.onDisableRaceCheckpoint()
 end
 
 -- ============================================================
--- UI PANEL UTAMA (RESIZE & DRAG NATIVE + BATAS VIEWPORT)
+-- UI PANEL UTAMA (FONT, SCROLLBAR, TOUCH PADDING & RESIZE ICON)
 -- ============================================================
+local NAV_ITEMS = {
+    { page = 0, label = "HOME" },
+    { page = 1, label = "FISH" },
+    { page = 2, label = "SWEEP" },
+    { page = 3, label = "PILOT" },
+    { page = 4, label = "MECH" },
+    { page = 5, label = "SET" },
+}
+
+local function snapshotStyle(style)
+    return {
+        ScrollbarSize     = style.ScrollbarSize,
+        ScrollbarRounding = style.ScrollbarRounding,
+        GrabMinSize       = style.GrabMinSize,
+        GrabRounding      = style.GrabRounding,
+        FramePaddingX     = style.FramePadding.x,
+        FramePaddingY     = style.FramePadding.y,
+        FrameRounding     = style.FrameRounding,
+        ItemSpacingX      = style.ItemSpacing.x,
+        ItemSpacingY      = style.ItemSpacing.y,
+        ItemInnerSpacingX = style.ItemInnerSpacing.x,
+        ItemInnerSpacingY = style.ItemInnerSpacing.y,
+        WindowPaddingX    = style.WindowPadding.x,
+        WindowPaddingY    = style.WindowPadding.y,
+        WindowRounding    = style.WindowRounding,
+        ChildRounding     = style.ChildRounding,
+        TouchExtraX       = style.TouchExtraPadding.x,
+        TouchExtraY       = style.TouchExtraPadding.y,
+    }
+end
+
+local function restoreStyle(style, snap)
+    style.ScrollbarSize     = snap.ScrollbarSize
+    style.ScrollbarRounding = snap.ScrollbarRounding
+    style.GrabMinSize       = snap.GrabMinSize
+    style.GrabRounding      = snap.GrabRounding
+    style.FramePadding      = imgui.ImVec2(snap.FramePaddingX, snap.FramePaddingY)
+    style.FrameRounding     = snap.FrameRounding
+    style.ItemSpacing       = imgui.ImVec2(snap.ItemSpacingX, snap.ItemSpacingY)
+    style.ItemInnerSpacing  = imgui.ImVec2(snap.ItemInnerSpacingX, snap.ItemInnerSpacingY)
+    style.WindowPadding     = imgui.ImVec2(snap.WindowPaddingX, snap.WindowPaddingY)
+    style.WindowRounding    = snap.WindowRounding
+    style.ChildRounding     = snap.ChildRounding
+    style.TouchExtraPadding = imgui.ImVec2(snap.TouchExtraX, snap.TouchExtraY)
+end
+
+local function applyTouchScaledStyle(style, S, touch)
+    local sbSize = clamp(UiCfg.scrollbarSize[0], 10, 36) * AL_DPI_SCALE
+    style.ScrollbarSize     = sbSize
+    style.ScrollbarRounding = math.max(6 * AL_DPI_SCALE, sbSize * 0.45)
+    style.GrabMinSize       = math.max(touch and (24 * S) or (14 * S), sbSize * 0.85)
+    style.GrabRounding      = 6 * AL_DPI_SCALE
+    style.FramePadding      = imgui.ImVec2((touch and 11 or 7) * S, (touch and 9 or 5) * S)
+    style.FrameRounding     = 6 * AL_DPI_SCALE
+    style.ItemSpacing       = imgui.ImVec2((touch and 8 or 6) * S, (touch and 8 or 5) * S)
+    style.ItemInnerSpacing  = imgui.ImVec2((touch and 8 or 5) * S, (touch and 6 or 4) * S)
+    style.WindowPadding     = imgui.ImVec2((touch and 12 or 9) * S, (touch and 10 or 8) * S)
+    style.WindowRounding    = 8 * AL_DPI_SCALE
+    style.ChildRounding     = 6 * AL_DPI_SCALE
+    style.TouchExtraPadding = touch and imgui.ImVec2(4 * AL_DPI_SCALE, 4 * AL_DPI_SCALE) or imgui.ImVec2(0, 0)
+end
+
 imgui.OnFrame(
     function() return show[0] end,
     function()
-        local io = imgui.GetIO()
-        pcall(function() io.ConfigWindowsResizeFromEdges = true end)
+        local io    = imgui.GetIO()
+        local style = imgui.GetStyle()
+        local S     = getEffScale()
+        local touch = UiCfg.touchMode[0]
 
-        local dispW = (io and io.DisplaySize and io.DisplaySize.x and io.DisplaySize.x > 100) and io.DisplaySize.x or (1280 * AL_DPI_SCALE)
-        local dispH = (io and io.DisplaySize and io.DisplaySize.y and io.DisplaySize.y > 100) and io.DisplaySize.y or (720 * AL_DPI_SCALE)
-        local minW = 280 * AL_DPI_SCALE
-        local minH = 220 * AL_DPI_SCALE
-        local maxW = math.max(minW, dispW - 16 * AL_DPI_SCALE)
-        local maxH = math.max(minH, dispH - 16 * AL_DPI_SCALE)
-        local initW = clamp(355 * AL_DPI_SCALE, minW, maxW)
+        -- Sinkronkan skala dinamis ke ctx untuk modul eksternal
+        ctx.dpi = S
 
-        imgui.SetNextWindowSize(imgui.ImVec2(initW, 0), imgui.Cond.FirstUseEver)
-        if imgui.SetNextWindowSizeConstraints then
-            imgui.SetNextWindowSizeConstraints(imgui.ImVec2(minW, minH), imgui.ImVec2(maxW, maxH))
+        -- Simpan & terapkan skala font + style sentuh secara idempoten (restore di akhir frame)
+        local prevFontGlobalScale = io.FontGlobalScale
+        local prevStyle = snapshotStyle(style)
+        io.FontGlobalScale = prevFontGlobalScale * clamp(UiCfg.fontScale[0], 0.85, 1.60)
+        applyTouchScaledStyle(style, S, touch)
+
+        -- Batas aman ukuran window sesuai layar perangkat
+        local dispW = (io.DisplaySize and io.DisplaySize.x and io.DisplaySize.x > 0) and io.DisplaySize.x or 1280
+        local dispH = (io.DisplaySize and io.DisplaySize.y and io.DisplaySize.y > 0) and io.DisplaySize.y or 720
+        local minW  = clamp(280 * AL_DPI_SCALE, 240, dispW * 0.90)
+        local minH  = clamp(260 * AL_DPI_SCALE, 220, dispH * 0.85)
+        local maxW  = math.max(minW, dispW * 0.98)
+        local maxH  = math.max(minH, dispH * 0.95)
+
+        local curCfgW = clamp(UiCfg.winWDp * AL_DPI_SCALE, minW, maxW)
+        local curCfgH = clamp(UiCfg.winHDp * AL_DPI_SCALE, minH, maxH)
+
+        if ResizeState.pendingCenter then
+            imgui.SetNextWindowPos(imgui.ImVec2(dispW * 0.5, dispH * 0.5), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+            ResizeState.pendingCenter = false
         end
 
+        if ResizeState.pendingSize then
+            local pw = clamp(ResizeState.pendingSize.w, minW, maxW)
+            local ph = clamp(ResizeState.pendingSize.h, minH, maxH)
+            imgui.SetNextWindowSize(imgui.ImVec2(pw, ph), imgui.Cond.Always)
+            ResizeState.pendingSize = nil
+        elseif ResizeState.needsInitialApply then
+            imgui.SetNextWindowSize(imgui.ImVec2(curCfgW, curCfgH), imgui.Cond.Always)
+            ResizeState.needsInitialApply = false
+        else
+            imgui.SetNextWindowSize(imgui.ImVec2(curCfgW, curCfgH), imgui.Cond.FirstUseEver)
+        end
+
+        -- 19 PushStyleColor <-> PopStyleColor(19)
         imgui.PushStyleColor(imgui.Col.WindowBg, imgui.ImVec4(0.055, 0.035, 0.055, 1.0))
         imgui.PushStyleColor(imgui.Col.TitleBg, imgui.ImVec4(0.20, 0.055, 0.13, 1.0))
         imgui.PushStyleColor(imgui.Col.TitleBgActive, imgui.ImVec4(0.48, 0.08, 0.27, 1.0))
@@ -1222,9 +1757,22 @@ imgui.OnFrame(
         imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.90, 0.25, 0.55, 1.0))
         imgui.PushStyleColor(imgui.Col.SliderGrab, imgui.ImVec4(1.0, 0.30, 0.62, 1.0))
         imgui.PushStyleColor(imgui.Col.SliderGrabActive, imgui.ImVec4(1.0, 0.48, 0.72, 1.0))
+        imgui.PushStyleColor(imgui.Col.ScrollbarBg, imgui.ImVec4(0.10, 0.04, 0.08, 0.80))
+        imgui.PushStyleColor(imgui.Col.ScrollbarGrab, imgui.ImVec4(0.78, 0.20, 0.48, 0.92))
+        imgui.PushStyleColor(imgui.Col.ScrollbarGrabHovered, imgui.ImVec4(0.92, 0.30, 0.58, 1.0))
+        imgui.PushStyleColor(imgui.Col.ScrollbarGrabActive, imgui.ImVec4(1.0, 0.45, 0.72, 1.0))
+        imgui.PushStyleColor(imgui.Col.ResizeGrip, imgui.ImVec4(1.0, 0.38, 0.68, 0.65))
+        imgui.PushStyleColor(imgui.Col.ResizeGripHovered, imgui.ImVec4(1.0, 0.50, 0.78, 0.92))
+        imgui.PushStyleColor(imgui.Col.ResizeGripActive, imgui.ImVec4(1.0, 0.65, 0.88, 1.0))
+        imgui.PushStyleColor(imgui.Col.CheckMark, imgui.ImVec4(1.0, 0.45, 0.74, 1.0))
 
-        imgui.Begin("NEKOHUB BETA BY AzrielSulvi", show)
+        local winFlags = (imgui.WindowFlags and imgui.WindowFlags.NoScrollbar or 0)
+            + (imgui.WindowFlags and imgui.WindowFlags.NoScrollWithMouse or 0)
+            + (imgui.WindowFlags and imgui.WindowFlags.NoResize or 0)
 
+        imgui.Begin("NEKOHUB BETA BY AzrielSulvi", show, winFlags)
+
+        -- Status bar ringkas
         local fOn = Fish and Fish.enabled or false
         local sOn = Sweep and Sweep.enabled or false
         local pOn = Pilot and Pilot.enabled or false
@@ -1238,45 +1786,139 @@ imgui.OnFrame(
         imgui.SameLine() imgui.TextDisabled("|") imgui.SameLine()
         imgui.TextColored(mOn and imgui.ImVec4(0.35, 1.0, 0.55, 1.0) or imgui.ImVec4(0.72, 0.65, 0.70, 1.0), mOn and "●M" or "○M")
         imgui.SameLine() imgui.TextDisabled("|") imgui.SameLine()
-        imgui.TextColored(aOn and imgui.ImVec4(0.45, 0.90, 1.0, 1.0) or imgui.ImVec4(0.72, 0.65, 0.70, 1.0), aOn and "●AFK:ON" or "○AFK:OFF")
+        imgui.TextColored(aOn and imgui.ImVec4(0.45, 0.90, 1.0, 1.0) or imgui.ImVec4(0.72, 0.65, 0.70, 1.0), aOn and "●AFK" or "○AFK")
+        if IS_PC and PcHotkey.enabled[0] then
+            imgui.SameLine()
+            imgui.TextDisabled("| [" .. getHotkeyLabel() .. "]")
+        end
         imgui.Separator()
 
-        local sp = imgui.GetStyle().ItemSpacing.x
-        local navW = math.max(36 * AL_DPI_SCALE, (imgui.GetContentRegionAvail().x - sp * 5) / 6)
-        if drawSelectButton("HOME##hubnav0", activePage == 0, navW, 30) then activePage = 0 end
-        imgui.SameLine()
-        if drawSelectButton("FISH##hubnav1", activePage == 1, navW, 30) then activePage = 1 end
-        imgui.SameLine()
-        if drawSelectButton("SWEEP##hubnav2", activePage == 2, navW, 30) then activePage = 2 end
-        imgui.SameLine()
-        if drawSelectButton("PILOT##hubnav3", activePage == 3, navW, 30) then activePage = 3 end
-        imgui.SameLine()
-        if drawSelectButton("MECH##hubnav4", activePage == 4, navW, 30) then activePage = 4 end
-        imgui.SameLine()
-        if drawSelectButton("SET##hubnav5", activePage == 5, navW, 30) then activePage = 5 end
+        -- Navigasi: 2x3 di Mode Sentuh HP / layar sempit, 1x6 di layar lebar PC
+        local spX = style.ItemSpacing.x
+        local availNavW = imgui.GetContentRegionAvail().x
+        local twoRowNav = touch or (availNavW < (430 * S))
+        if twoRowNav then
+            local cols = 3
+            local navW = (availNavW - spX * (cols - 1)) / cols
+            for i, item in ipairs(NAV_ITEMS) do
+                if drawSelectButton(item.label .. "##hubnav" .. item.page, activePage == item.page, navW, 38) then
+                    activePage = item.page
+                end
+                if (i % cols) ~= 0 and i < #NAV_ITEMS then
+                    imgui.SameLine()
+                end
+            end
+        else
+            local navW = (availNavW - spX * (#NAV_ITEMS - 1)) / #NAV_ITEMS
+            for i, item in ipairs(NAV_ITEMS) do
+                if i > 1 then imgui.SameLine() end
+                if drawSelectButton(item.label .. "##hubnav" .. item.page, activePage == item.page, navW, 32) then
+                    activePage = item.page
+                end
+            end
+        end
         imgui.Separator()
-        imgui.Spacing()
+
+        -- Area konten utama scrollable (scrollbar besar sesuai Slider)
+        local gripSz = clamp(UiCfg.resizeIconSize[0], 18, 48) * AL_DPI_SCALE
+        local footerTextH = (imgui.GetTextLineHeightWithSpacing() * 2) + style.ItemSpacing.y
+        local footerH = math.max(footerTextH + (6 * AL_DPI_SCALE), gripSz * 0.90)
+        local scrollH = math.max(60 * AL_DPI_SCALE, imgui.GetContentRegionAvail().y - footerH - style.ItemSpacing.y)
+
+        imgui.BeginChild("##hub_content_scroll", imgui.ImVec2(-1, scrollH), false)
+        if lastActivePage ~= activePage then
+            if imgui.SetScrollY then pcall(imgui.SetScrollY, 0) end
+            lastActivePage = activePage
+        end
 
         if activePage == 0 then
             drawHomeTab()
         elseif activePage == 1 then
-            if Fish then Fish.drawTab() else imgui.TextColored(imgui.ImVec4(1,0.4,0.4,1), tostring(modErrors.fish or "fish.lua gagal dimuat")) end
+            if Fish then Fish.drawTab() else imgui.TextColored(imgui.ImVec4(1, 0.4, 0.4, 1), tostring(modErrors.fish or "fish.lua gagal dimuat")) end
         elseif activePage == 2 then
-            if Sweep then Sweep.drawTab() else imgui.TextColored(imgui.ImVec4(1,0.4,0.4,1), tostring(modErrors.sweep or "sweep.lua gagal dimuat")) end
+            if Sweep then Sweep.drawTab() else imgui.TextColored(imgui.ImVec4(1, 0.4, 0.4, 1), tostring(modErrors.sweep or "sweep.lua gagal dimuat")) end
         elseif activePage == 3 then
-            if Pilot then Pilot.drawTab() else imgui.TextColored(imgui.ImVec4(1,0.4,0.4,1), tostring(modErrors.pilot or "pilot.lua gagal dimuat")) end
+            if Pilot then Pilot.drawTab() else imgui.TextColored(imgui.ImVec4(1, 0.4, 0.4, 1), tostring(modErrors.pilot or "pilot.lua gagal dimuat")) end
         elseif activePage == 4 then
-            if Mech then Mech.drawTab() else imgui.TextColored(imgui.ImVec4(1,0.4,0.4,1), tostring(modErrors.mech or "mech.lua gagal dimuat")) end
+            if Mech then Mech.drawTab() else imgui.TextColored(imgui.ImVec4(1, 0.4, 0.4, 1), tostring(modErrors.mech or "mech.lua gagal dimuat")) end
         else
             drawSettingTab()
         end
+        imgui.EndChild()
 
-        imgui.Spacing()
+        -- Footer (beri ruang aman di kanan agar tidak bertabrakan dengan ikon resize)
         imgui.Separator()
+        local wrapX = imgui.GetCursorPosX() + math.max(120 * AL_DPI_SCALE, imgui.GetContentRegionAvail().x - gripSz - (6 * AL_DPI_SCALE))
+        if imgui.PushTextWrapPos then imgui.PushTextWrapPos(wrapX) end
         imgui.TextColored(imgui.ImVec4(1.0, 0.38, 0.68, 1.0), "NEKOHUB MODULAR BETA - BY AzrielSulvi")
         imgui.TextDisabled(formatVer(HUB_VERSION) .. " | fish + sweep + pilot + mech + setting")
+        if imgui.PopTextWrapPos then imgui.PopTextWrapPos() end
+
+        -- Ikon & area sentuh resize besar di pojok kanan bawah
+        local winPos = imgui.GetWindowPos()
+        local winSz  = imgui.GetWindowSize()
+        imgui.SetCursorPos(imgui.ImVec2(math.max(0, winSz.x - gripSz), math.max(0, winSz.y - gripSz)))
+        imgui.InvisibleButton("##nh_resize_grip", imgui.ImVec2(gripSz, gripSz))
+        local gripHover  = imgui.IsItemHovered()
+        local gripActive = imgui.IsItemActive()
+
+        if imgui.IsItemActivated() then
+            ResizeState.active      = true
+            ResizeState.startMouseX = io.MousePos.x
+            ResizeState.startMouseY = io.MousePos.y
+            ResizeState.startWinW   = winSz.x
+            ResizeState.startWinH   = winSz.y
+        end
+        if ResizeState.active then
+            if gripActive then
+                local nw = clamp(ResizeState.startWinW + (io.MousePos.x - ResizeState.startMouseX), minW, maxW)
+                local nh = clamp(ResizeState.startWinH + (io.MousePos.y - ResizeState.startMouseY), minH, maxH)
+                UiCfg.winWDp = nw / AL_DPI_SCALE
+                UiCfg.winHDp = nh / AL_DPI_SCALE
+                ResizeState.pendingSize = { w = nw, h = nh }
+            else
+                ResizeState.active = false
+                Config.markDirty()
+            end
+        end
+
+        local dl = imgui.GetWindowDrawList()
+        if dl and imgui.ColorConvertFloat4ToU32 then
+            local brX = winPos.x + winSz.x
+            local brY = winPos.y + winSz.y
+            local pad = clamp(math.max(2.5 * AL_DPI_SCALE, style.WindowRounding * 0.28), 2, gripSz * 0.14)
+            local bgCol = (gripActive and imgui.ImVec4(1.0, 0.35, 0.65, 0.36))
+                or (gripHover and imgui.ImVec4(1.0, 0.35, 0.65, 0.24))
+                or imgui.ImVec4(1.0, 0.30, 0.60, 0.12)
+            local lnCol = (gripActive and imgui.ImVec4(1.0, 0.72, 0.88, 1.0))
+                or (gripHover and imgui.ImVec4(1.0, 0.50, 0.78, 1.0))
+                or imgui.ImVec4(1.0, 0.38, 0.68, 0.92)
+            local bgU32 = imgui.ColorConvertFloat4ToU32(bgCol)
+            local lnU32 = imgui.ColorConvertFloat4ToU32(lnCol)
+            dl:AddTriangleFilled(
+                imgui.ImVec2(brX - gripSz, brY - pad),
+                imgui.ImVec2(brX - pad, brY - gripSz),
+                imgui.ImVec2(brX - pad, brY - pad),
+                bgU32
+            )
+            local thick = math.max(1.8, (touch and 2.6 or 2.0) * AL_DPI_SCALE)
+            for i = 1, 3 do
+                local off = gripSz * (i / 3.4)
+                dl:AddLine(
+                    imgui.ImVec2(brX - off, brY - pad),
+                    imgui.ImVec2(brX - pad, brY - off),
+                    lnU32,
+                    thick
+                )
+            end
+        end
+
         imgui.End()
-        imgui.PopStyleColor(11)
+        imgui.PopStyleColor(19)
+
+        -- Restore style & font global scale agar tidak memengaruhi script ImGui lain
+        restoreStyle(style, prevStyle)
+        io.FontGlobalScale = prevFontGlobalScale
     end
 )
 
@@ -1285,6 +1927,64 @@ imgui.OnFrame(
 -- ============================================================
 local function openHubPage(page)
     if show[0] and activePage == page then show[0] = false else activePage = page; show[0] = true end
+end
+
+local function tickPcHotkey(now)
+    if type(isKeyDown) ~= "function" then return end
+
+    if PcHotkey.capturing then
+        if (now - PcHotkey.captureStartAt) < 0.20 then return end
+        if PcHotkey.captureWaitRelease then
+            local anyDown = isKeyDownSafe(VK_ESCAPE)
+            if not anyDown then
+                for _, vk in ipairs(VK_CAPTURE_LIST) do
+                    if isKeyDownSafe(vk) then anyDown = true; break end
+                end
+            end
+            if not anyDown then PcHotkey.captureWaitRelease = false end
+            return
+        end
+
+        if isKeyDownSafe(VK_ESCAPE) then
+            PcHotkey.capturing  = false
+            PcHotkey.prevDown   = true
+            PcHotkey.statusText = "Ubah hotkey dibatalkan"
+            sampAddChatMessage("[NekoHub] Ubah hotkey dibatalkan.", 0xFFAA55)
+            return
+        end
+
+        for _, vk in ipairs(VK_CAPTURE_LIST) do
+            if isKeyDownSafe(vk) then
+                PcHotkey.vk         = vk
+                PcHotkey.capturing  = false
+                PcHotkey.prevDown   = true
+                PcHotkey.statusText = "Tersimpan: " .. getHotkeyLabel()
+                Config.markDirty()
+                sampAddChatMessage("[NekoHub] Hotkey panel diubah ke: " .. getHotkeyLabel(), 0x55FF88)
+                return
+            end
+        end
+        return
+    end
+
+    if not PcHotkey.enabled[0] then
+        PcHotkey.prevDown = false
+        return
+    end
+
+    local down      = isKeyDownSafe(PcHotkey.vk)
+    local ctrlDown  = isKeyDownSafe(VK_CTRL)
+    local altDown   = isKeyDownSafe(VK_ALT)
+    local shiftDown = isKeyDownSafe(VK_SHIFT)
+    local modsMatch = (ctrlDown == PcHotkey.ctrl[0]) and (altDown == PcHotkey.alt[0]) and (shiftDown == PcHotkey.shift[0])
+    local comboDown = down and modsMatch
+
+    if comboDown and not PcHotkey.prevDown then
+        if not isInputBlockedForHotkey() then
+            show[0] = not show[0]
+        end
+    end
+    PcHotkey.prevDown = comboDown
 end
 
 pcall(function()
@@ -1326,7 +2026,8 @@ regCmd(HUB_PILOT_CMD, function() openHubPage(3) end, true)
 regCmd(HUB_MECH_CMD, function() openHubPage(4) end, true)
 
 local cmdMsg = (#cmdListForMsg > 0) and table.concat(cmdListForMsg, " | ") or "/hub"
-sampAddChatMessage("[NekoHub " .. formatVer(HUB_VERSION) .. " Modular] Loaded! CMD: " .. cmdMsg, 0xFF61AD)
+local hkMsg = (IS_PC and PcHotkey.enabled[0]) and (" | Hotkey: " .. getHotkeyLabel()) or ""
+sampAddChatMessage("[NekoHub " .. formatVer(HUB_VERSION) .. " Modular] Loaded! CMD: " .. cmdMsg .. hkMsg, 0xFF61AD)
 
 pcall(addEventHandler, "onScriptTerminate", function(script)
     if (not thisScript) or script == thisScript() then
@@ -1340,6 +2041,8 @@ end)
 while true do
     wait(10)
     local now = os.clock()
+
+    pcall(tickPcHotkey, now)
 
     if Fish then
         Fish.mainTicks = Fish.mainTicks + 1
