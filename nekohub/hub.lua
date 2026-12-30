@@ -1,6 +1,6 @@
 -- nekohub/hub.lua
 -- Core Hub: shared helpers, Config, Hotkey PC, Multi-Custom Logo (PNG/JPG/JPEG),
--- UI frame (Monochrome Minimalist + Sidebar + Floating Logo tanpa border & sudut halus),
+-- UI frame (Monochrome Minimalist + Sidebar + Responsive Android + Floating Logo sudut halus),
 -- samp.events, module loader, auto-updater, anti-afk (auto /afk), main loop.
 local loaderEnv = ... or {}
 
@@ -2089,13 +2089,23 @@ imgui.OnFrame(
 )
 
 -- ============================================================
--- UI PANEL UTAMA (MONOCHROME + SIDEBAR + TOUCH-FRIENDLY)
+-- UI PANEL UTAMA (MONOCHROME + SIDEBAR + RESPONSIVE ANDROID)
 -- ============================================================
 imgui.OnFrame(
     function() return show[0] end,
     function()
-        hubWantTextInput = imgui.GetIO().WantTextInput and true or false
-        imgui.SetNextWindowSize(imgui.ImVec2(560 * AL_DPI_SCALE, 405 * AL_DPI_SCALE), imgui.Cond.FirstUseEver)
+        local io = imgui.GetIO()
+        hubWantTextInput = io.WantTextInput and true or false
+
+        local dispW, dispH = io.DisplaySize.x, io.DisplaySize.y
+        if IS_ANDROID and dispW > 0 and dispH > 0 then
+            local targetW = clamp(dispW * 0.72, 560 * AL_DPI_SCALE, dispW - 24 * AL_DPI_SCALE)
+            local targetH = clamp(dispH * 0.80, 420 * AL_DPI_SCALE, dispH - 24 * AL_DPI_SCALE)
+            imgui.SetNextWindowSize(imgui.ImVec2(targetW, targetH), imgui.Cond.Always)
+            imgui.SetNextWindowPos(imgui.ImVec2((dispW - targetW) * 0.5, (dispH - targetH) * 0.5), imgui.Cond.FirstUseEver)
+        else
+            imgui.SetNextWindowSize(imgui.ImVec2(560 * AL_DPI_SCALE, 405 * AL_DPI_SCALE), imgui.Cond.FirstUseEver)
+        end
 
         -- Touch-friendly vars untuk Android & PC
         local varCount = 0
@@ -2139,7 +2149,7 @@ imgui.OnFrame(
         local winFlags = imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoCollapse
         imgui.Begin("NEKOHUB##main_window", show, winFlags)
 
-        -- ===== HEADER CUSTOM (MINIMIZE & EXIT BESAR) =====
+        -- ===== HEADER CUSTOM (MINIMIZE & EXIT RATA KANAN) =====
         local ctrlW = 42 * AL_DPI_SCALE
         local ctrlH = 34 * AL_DPI_SCALE
         local activeCount = countActiveModules()
@@ -2159,7 +2169,7 @@ imgui.OnFrame(
         end
         imgui.EndGroup()
 
-        local ctrlX = math.max(240 * AL_DPI_SCALE, imgui.GetWindowWidth() - (ctrlW * 2 + 28 * AL_DPI_SCALE))
+        local ctrlX = imgui.GetWindowWidth() - (ctrlW * 2 + 26 * AL_DPI_SCALE)
         imgui.SameLine(ctrlX)
         imgui.SetCursorPosY(10 * AL_DPI_SCALE)
         if imgui.Button("—##hub_min", imgui.ImVec2(ctrlW, ctrlH)) then
@@ -2180,12 +2190,12 @@ imgui.OnFrame(
         imgui.Separator()
         imgui.Spacing()
 
-        -- ===== BODY: SIDEBAR KIRI + KONTEN KANAN =====
+        -- ===== BODY: SIDEBAR KIRI (SCROLLABLE) + KONTEN KANAN =====
         local bodyH = math.max(200 * AL_DPI_SCALE, imgui.GetContentRegionAvail().y - 4 * AL_DPI_SCALE)
         local sideW = 132 * AL_DPI_SCALE
 
         imgui.PushStyleColor(imgui.Col.ChildBg, COL.bgSidebar)
-        imgui.BeginChild("##hub_sidebar", imgui.ImVec2(sideW, bodyH), true, imgui.WindowFlags.NoScrollbar)
+        imgui.BeginChild("##hub_sidebar", imgui.ImVec2(sideW, bodyH), true)
 
         local navItems = {
             { id = 0, label = "HOME",  on = false },
