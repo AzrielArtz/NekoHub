@@ -8,8 +8,72 @@ return function(ctx)
     local Config = ctx.Config
     local FISH_START_CMD, FISH_LIST_CMD = ctx.FISH_START_CMD, ctx.FISH_LIST_CMD
 
+    -- Real-time monotonic clock (bebas overflow negatif os.clock() & akurat di multi-core Android)
+    local nowSec
+    do
+        local okSock, sock = pcall(require, "socket")
+        if okSock and type(sock) == "table" and type(sock.gettime) == "function" then
+            local okBase, baseT = pcall(sock.gettime)
+            if okBase and type(baseT) == "number" then
+                nowSec = function()
+                    local ok, t = pcall(sock.gettime)
+                    if ok and type(t) == "number" then return t - baseT end
+                    return os.time()
+                end
+            end
+        end
+        if not nowSec then
+            local lastSec = os.time()
+            local realSecAccum = 0
+            local lastRawClock = os.clock()
+            local clockAccum = 0
+            local secStartAccum = 0
+            local cpuRate = 1.0
+            nowSec = function()
+                local c = os.clock()
+                local dc = c - lastRawClock
+                if dc < -1000 then
+                    dc = dc + 4294.967296
+                elseif dc < 0 then
+                    dc = 0
+                end
+                lastRawClock = c
+                clockAccum = clockAccum + dc
+
+                local t = os.time()
+                if t > lastSec then
+                    local elapsedReal = t - lastSec
+                    realSecAccum = realSecAccum + elapsedReal
+                    local elapsedClk = clockAccum - secStartAccum
+                    if elapsedReal >= 1 and elapsedReal <= 5 and elapsedClk > 0.05 then
+                        local instRate = elapsedClk / elapsedReal
+                        if instRate < 0.25 then instRate = 0.25 end
+                        if instRate > 16.0 then instRate = 16.0 end
+                        cpuRate = cpuRate * 0.7 + instRate * 0.3
+                    end
+                    secStartAccum = clockAccum
+                    lastSec = t
+                elseif t < lastSec then
+                    secStartAccum = clockAccum
+                    lastSec = t
+                end
+
+                local frac = (clockAccum - secStartAccum) / cpuRate
+                if frac < 0 then frac = 0 elseif frac > 0.999 then frac = 0.999 end
+                return realSecAccum + frac
+            end
+        end
+    end
+
+    local function parseTdText(text)
+        local raw = tostring(text or ""):gsub("[%r%n]", " ")
+        local clean = stripColors(raw):gsub("~[^~]-~", ""):upper():match("^%s*(.-)%s*$") or ""
+        return raw, clean
+    end
+
     local Fish = {
         DEFAULT_FISH_CMD = FISH_LIST_CMD,
+        PRIMARY_TD_ID = 2117,
         CLICK_DELAY_MIN_MS = 200,
         CLICK_DELAY_MAX_MS = 1500,
         LOG_FILE_NAME = "autofish_debug.log",
@@ -61,6 +125,17 @@ return function(ctx)
         releaseEnteredAtSec = 0,
         lastValidFishCmd = FISH_LIST_CMD,
 
+        -- Dynamic TextDraw tracking
+        activeTdId = nil,
+        lastKnownTdId = 2117,
+        fishingSessionActive = false,
+        fishingSessionAt = 0,
+        lastTdUpdateAt = 0,
+        lastTdPollAt = 0,
+        lastTdScanAt = 0,
+        ignoredStaticTds = {},
+        tdBaselineText = {},
+
         fishCmdBuf = ffi.new("char[32]"),
         autoRelease = imgui.new.bool(false),
         minWeight = ffi.new("int[1]", 10),
@@ -77,7 +152,7 @@ return function(ctx)
         targetMaxWeight = 10,
         releasedCount = 0,
         resumeFishingAfterRelease = false,
-        releaseStateTimer = 0,
+        releaseStateTimer = nil,
         nextReleaseAt = 0,
 
         keys = {
@@ -177,7 +252,7 @@ return function(ctx)
         Fish.rotateLogIfNeeded(path)
         local okDate, ts = pcall(os.date, "%Y-%m-%d %H:%M:%S")
         if not okDate or not ts then ts = "no-date" end
-        local line = string.format("[%s | %.2fs] [%s] %s\n", ts, os.clock(), tostring(level), cleanMsg)
+        local line = string.format("[%s | %.2fs] [%s] %s\n", ts, nowSec(), tostring(level), cleanMsg)
         local okOpen, f = pcall(io.open, path, "a")
         if (not okOpen or not f) and path ~= Fish.LOG_FILE_NAME then
             okOpen, f = pcall(io.open, Fish.LOG_FILE_NAME, "a")
@@ -191,9 +266,9 @@ return function(ctx)
     end
 
     function Fish.writeLogThrottled(key, intervalSec, level, msg)
-        local nowSec = os.time()
-        if (nowSec - (Fish.logThrottle[key] or 0)) >= intervalSec then
-            Fish.logThrottle[key] = nowSec
+        local now = nowSec()
+        if (now - (Fish.logThrottle[key] or -9999)) >= intervalSec then
+            Fish.logThrottle[key] = now
             return Fish.writeLog(level, msg)
         end
         return false
@@ -215,8 +290,9 @@ return function(ctx)
     function Fish.dumpSnapshot(tag)
         local dMin, dMax = getClickRange()
         Fish.writeLog("DIAG", string.format(
-            "SNAPSHOT[%s] en=%s rel=%s sync=%s pkt207=%d len=%d cur=%s sent=%d sendSt=%s delay=%d-%dms",
+            "SNAPSHOT[%s] en=%s rel=%s sess=%s td=%s sync=%s pkt207=%d len=%d cur=%s sent=%d sendSt=%s delay=%d-%dms",
             tostring(tag), tostring(Fish.enabled), tostring(Fish.releaseState),
+            tostring(Fish.fishingSessionActive), tostring(Fish.activeTdId or Fish.PRIMARY_TD_ID),
             Fish.lastSyncBytes and "OK" or "NO", Fish.pkt207Count, Fish.lastPkt207Len,
             tostring(Fish.currentLetter or "-"), Fish.sentCount, tostring(Fish.lastSendStatus),
             dMin, dMax
@@ -231,12 +307,12 @@ return function(ctx)
     end
 
     function Fish.queueDialogResponse(id, btn, listitem, input, delaySec)
-        Fish.pendingDialog = { id = id, btn = btn, listitem = listitem, input = input or "", time = os.clock() + (delaySec or 0.10) }
+        Fish.pendingDialog = { id = id, btn = btn, listitem = listitem, input = input or "", time = nowSec() + (delaySec or 0.10) }
     end
 
     function Fish.queueChatCmd(cmd, delaySec)
         Fish.pendingChatCmd = cmd
-        Fish.pendingChatTime = os.clock() + (delaySec or 0)
+        Fish.pendingChatTime = nowSec() + (delaySec or 0)
     end
 
     function Fish.resetInput()
@@ -246,12 +322,79 @@ return function(ctx)
         if Fish.keyReleasePending then Fish.keyReleaseTime = 0 end
     end
 
+    function Fish.snapshotStaticTds()
+        Fish.ignoredStaticTds = {}
+        Fish.tdBaselineText = {}
+        if not sampTextdrawIsExists or not sampTextdrawGetString then return end
+        for id = 2048, 2303 do
+            if id ~= Fish.PRIMARY_TD_ID then
+                local okEx, exists = pcall(sampTextdrawIsExists, id)
+                if okEx and exists then
+                    local okStr, txt = pcall(sampTextdrawGetString, id)
+                    if okStr and txt ~= nil then
+                        local _, clean = parseTdText(txt)
+                        if Fish.keys[clean] then
+                            Fish.ignoredStaticTds[id] = true
+                            Fish.tdBaselineText[id] = clean
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    function Fish.setSessionActive(active)
+        if active then
+            Fish.fishingSessionActive = true
+            Fish.fishingSessionAt = nowSec()
+            Fish.activeTdId = nil
+            Fish.lastTdUpdateAt = 0
+            Fish.lastTdPollAt = 0
+            Fish.lastTdScanAt = 0
+            Fish.lastLoggedAlt = nil
+            Fish.snapshotStaticTds()
+        else
+            Fish.fishingSessionActive = false
+            Fish.fishingSessionAt = 0
+            Fish.activeTdId = nil
+            Fish.lastTdUpdateAt = 0
+            Fish.lastLoggedAlt = nil
+            Fish.ignoredStaticTds = {}
+            Fish.tdBaselineText = {}
+        end
+    end
+
+    function Fish.finishReleaseSequence(msg, keepResume, clearPendingDlg)
+        local shouldResume = Fish.resumeFishingAfterRelease and Fish.enabled and (keepResume ~= false)
+        Fish.releaseState = "IDLE"
+        Fish.releaseEnteredAtSec = 0
+        Fish.releaseMode = nil
+        Fish.releaseQueue = {}
+        Fish.releaseStateTimer = nil
+        Fish.resumeFishingAfterRelease = false
+        Fish.pendingChatCmd = nil
+        if clearPendingDlg then
+            Fish.pendingDialog = nil
+        end
+        Fish.releaseStatus = msg or "Selesai"
+        Fish.writeLog("INFO", "RELEASE_END: " .. tostring(Fish.releaseStatus))
+        if shouldResume then
+            Fish.fishScheduled = true
+            Fish.fishTime = nowSec() + 0.6
+        end
+    end
+
     function Fish.toggle()
         Fish.enabled = not Fish.enabled
         Fish.resetInput()
+        Fish.setSessionActive(false)
         Fish.fishScheduled = false
         Fish.startHandled = false
-        if Fish.pendingDialog and Fish.pendingDialog.id == 905 then Fish.pendingDialog = nil end
+        Fish.pendingDialog = nil
+        Fish.pendingChatCmd = nil
+        if Fish.releaseState ~= "IDLE" then
+            Fish.finishReleaseSequence(Fish.enabled and "Reset (Turn On)" or "Dihentikan (Turn Off)", false, true)
+        end
         if Fish.enabled then
             Fish.sentCount = 0
             Fish.lastClickDelayMs = 0
@@ -262,7 +405,7 @@ return function(ctx)
             Fish.lastSentAtSec = 0
             Fish.lastSentChangeSec = Fish.enabledAtSec
             Fish.fishScheduled = true
-            Fish.fishTime = os.clock()
+            Fish.fishTime = nowSec()
             Fish.writeLog("INFO", "=== FISH TURN ON ===")
             Fish.dumpSnapshot("TURN_ON")
         else
@@ -272,44 +415,33 @@ return function(ctx)
     end
 
     function Fish.turnOff()
-        if Fish.enabled then Fish.toggle() end
-        if Fish.releaseState ~= "IDLE" then Fish.finishReleaseSequence("Dihentikan", false) end
+        if Fish.enabled then
+            Fish.toggle()
+        elseif Fish.releaseState ~= "IDLE" then
+            Fish.finishReleaseSequence("Dihentikan", false, true)
+        end
     end
 
     function Fish.startFishing()
         if not Fish.enabled then return end
         Fish.resetInput()
+        Fish.setSessionActive(false)
         Fish.fishScheduled = false
         Fish.startHandled = false
         Fish.altTdInfo = "-"
         sampSendChat(FISH_START_CMD)
     end
 
-    function Fish.finishReleaseSequence(msg, keepResume)
-        local shouldResume = Fish.resumeFishingAfterRelease and Fish.enabled and (keepResume ~= false)
-        Fish.releaseState = "IDLE"
-        Fish.releaseEnteredAtSec = 0
-        Fish.releaseMode = nil
-        Fish.releaseQueue = {}
-        Fish.releaseStateTimer = 0
-        Fish.resumeFishingAfterRelease = false
-        Fish.releaseStatus = msg or "Selesai"
-        Fish.writeLog("INFO", "RELEASE_END: " .. tostring(Fish.releaseStatus))
-        if shouldResume then
-            Fish.fishScheduled = true
-            Fish.fishTime = os.clock() + 0.6
-        end
-    end
-
     function Fish.startRefreshFishList()
         if Fish.releaseState ~= "IDLE" then Fish.releaseStatus = "Sedang sibuk..." return end
         Fish.resetInput()
+        Fish.setSessionActive(false)
         Fish.releasedCount = 0
         Fish.releaseState = "WAIT_LIST_REFRESH"
         Fish.releaseEnteredAtSec = os.time()
         Fish.releaseMode = nil
         Fish.resumeFishingAfterRelease = false
-        Fish.releaseStateTimer = os.clock() + 6.0
+        Fish.releaseStateTimer = nowSec() + 6.0
         Fish.releaseStatus = "Membuka daftar ikan..."
         Fish.writeLog("INFO", "RELEASE_START: refresh cmd=" .. Fish.getFishCmd())
         Fish.queueChatCmd(Fish.getFishCmd(), 0.05)
@@ -327,6 +459,7 @@ return function(ctx)
         end
         if #q == 0 then Fish.releaseStatus = "Pilih minimal 1 ikan dulu!" return end
         Fish.resetInput()
+        Fish.setSessionActive(false)
         Fish.fishScheduled = false
         Fish.releaseQueue = q
         Fish.releasedCount = 0
@@ -334,9 +467,10 @@ return function(ctx)
         Fish.resumeFishingAfterRelease = Fish.enabled
         Fish.releaseState = "WAIT_LIST_FOR_RELEASE"
         Fish.releaseEnteredAtSec = os.time()
-        Fish.releaseStateTimer = os.clock() + 6.0
-        Fish.nextReleaseAt = os.clock()
+        Fish.releaseStateTimer = nowSec() + 6.0
+        Fish.nextReleaseAt = nowSec()
         Fish.releaseStatus = "Memulai release (" .. tostring(#q) .. " ikan)..."
+        Fish.writeLog("INFO", "RELEASE_START: queue(" .. tostring(#q) .. ") cmd=" .. Fish.getFishCmd())
         Fish.queueChatCmd(Fish.getFishCmd(), 0.05)
     end
 
@@ -345,21 +479,23 @@ return function(ctx)
         Fish.minWeight[0] = mw
         if Fish.releaseState ~= "IDLE" and not fromAutoFish then return end
         Fish.resetInput()
+        Fish.setSessionActive(false)
         Fish.fishScheduled = false
         Fish.releaseQueue = {}
         Fish.releasedCount = 0
         Fish.targetMaxWeight = mw
         Fish.releaseMode = "BELOW_WEIGHT"
         Fish.resumeFishingAfterRelease = fromAutoFish or Fish.enabled
-        Fish.nextReleaseAt = os.clock()
+        Fish.nextReleaseAt = nowSec()
         Fish.releaseEnteredAtSec = os.time()
+        Fish.writeLog("INFO", "RELEASE_START: below<" .. tostring(mw) .. "kg auto=" .. tostring(fromAutoFish == true) .. " cmd=" .. Fish.getFishCmd())
         if fromAutoFish then
             Fish.releaseState = "WAIT_LIST_DELAY"
-            Fish.releaseStateTimer = os.clock() + 1.0
+            Fish.releaseStateTimer = nowSec() + 1.0
             Fish.releaseStatus = "Cek ikan < " .. tostring(mw) .. "kg..."
         else
             Fish.releaseState = "WAIT_LIST_FOR_RELEASE"
-            Fish.releaseStateTimer = os.clock() + 6.0
+            Fish.releaseStateTimer = nowSec() + 6.0
             Fish.releaseStatus = "Buang ikan < " .. tostring(mw) .. "kg..."
             Fish.queueChatCmd(Fish.getFishCmd(), 0.05)
         end
@@ -403,7 +539,8 @@ return function(ctx)
             if t ~= "" then table.insert(lines, t) end
         end
         if #lines == 0 then return items, summary end
-        local startIdx = (style == 5 or (lines[1]:lower():find("fish name", 1, true) and lines[1]:lower():find("weight", 1, true))) and 2 or 1
+        local firstLow = lines[1]:lower()
+        local startIdx = (style == 5 or (firstLow:find("fish name", 1, true) and firstLow:find("weight", 1, true))) and 2 or 1
         local idx = 0
         for i = startIdx, #lines do
             local cols = {}
@@ -412,12 +549,22 @@ return function(ctx)
                 if c ~= "" then table.insert(cols, c) end
             end
             local name = cols[1] or lines[i]
+            local nameLow = name:lower()
             local size = cols[2] or "-"
-            local weight = tonumber((cols[3] or cols[2] or ""):match("(%d+%.?%d*)")) or 0
-            if name ~= "" then
+            local weight = tonumber((cols[3] or ""):match("(%d+%.?%d*)"))
+                or tonumber((cols[2] or ""):match("(%d+%.?%d*)"))
+                or tonumber(lines[i]:match("(%d+%.?%d*)%s*kg"))
+                or 0
+            local isNonFish = (weight <= 0)
+                or nameLow:find("fish name", 1, true)
+                or nameLow:find("total", 1, true)
+                or nameLow == "next" or nameLow == "prev"
+                or nameLow == "back" or nameLow == "close"
+                or nameLow == "kosong" or nameLow == "empty"
+            if name ~= "" and not isNonFish then
                 table.insert(items, { idx = idx, name = name, size = size, weight = weight, selected = false })
-                idx = idx + 1
             end
+            idx = idx + 1
         end
         return items, summary
     end
@@ -434,17 +581,55 @@ return function(ctx)
         return nil
     end
 
-    function Fish.detectLetter(text)
-        local raw = tostring(text or ""):gsub("[%r%n]", " ")
-        local clean = stripColors(raw):gsub("~[^~]-~", ""):upper():match("^%s*(.-)%s*$")
+    function Fish.detectLetter(text, sourceId)
         if not Fish.enabled or Fish.releaseState ~= "IDLE" then return end
-        Fish.lastTdText = raw
-        if not Fish.keys[clean] then Fish.resetInput() return end
+        local raw, clean = parseTdText(text)
+        local srcId = tonumber(sourceId) or Fish.PRIMARY_TD_ID
+        local isValid = (Fish.keys[clean] ~= nil)
+
+        -- Jangan biarkan update kosong/acak dari TD 2117 me-reset huruf saat sesi terkunci di ALT TD
+        if not isValid then
+            if Fish.activeTdId ~= nil and srcId ~= Fish.activeTdId then
+                return
+            end
+            if srcId == Fish.PRIMARY_TD_ID or srcId == Fish.activeTdId then
+                Fish.lastTdText = raw
+            end
+            Fish.resetInput()
+            return
+        end
+
+        local now = nowSec()
+        if srcId == Fish.PRIMARY_TD_ID or Fish.activeTdId == nil or Fish.activeTdId == srcId then
+            Fish.activeTdId = srcId
+            Fish.lastKnownTdId = srcId
+            Fish.lastTdUpdateAt = now
+            if not Fish.fishingSessionActive then
+                Fish.fishingSessionActive = true
+                Fish.fishingSessionAt = now
+            end
+            Fish.lastTdText = raw
+            if srcId ~= Fish.PRIMARY_TD_ID then
+                Fish.altTdInfo = tostring(srcId) .. " (" .. clean .. ")"
+            end
+        else
+            -- Jika sedang terkunci pada TD lain yang masih aktif update, abaikan sumber berbeda
+            if (now - Fish.lastTdUpdateAt) < 1.5 then
+                return
+            end
+            Fish.activeTdId = srcId
+            Fish.lastKnownTdId = srcId
+            Fish.lastTdUpdateAt = now
+            Fish.lastTdText = raw
+            if srcId ~= Fish.PRIMARY_TD_ID then
+                Fish.altTdInfo = tostring(srcId) .. " (" .. clean .. ")"
+            end
+        end
+
         if Fish.currentLetter ~= clean then
-            local now = os.clock()
             local dMin, dMax = getClickRange()
             Fish.currentLetter = clean
-            -- Debounce singkat 0.15s saat huruf berganti cepat, tapi jangan tertahan timer lama melebihi batas slider
+            -- Debounce singkat 0.15s saat huruf berganti cepat, tanpa tertahan timer lama melebihi batas slider
             local minReady = now + 0.15
             local maxReady = now + (dMax / 1000)
             if Fish.nextInputTime < minReady then
@@ -453,19 +638,117 @@ return function(ctx)
                 Fish.nextInputTime = now + (math.random(dMin, dMax) / 1000)
             end
             Fish.letterEnteredAtSec = os.time()
-            Fish.writeLog("INFO", "LETTER_SET: " .. clean)
+            local srcTag = (srcId == Fish.PRIMARY_TD_ID) and "" or (" [TD " .. tostring(srcId) .. "]")
+            Fish.writeLog("INFO", "LETTER_SET: " .. clean .. srcTag)
         end
     end
 
     function Fish.checkAltTd(id, text)
-        if not Fish.enabled or Fish.releaseState ~= "IDLE" or id == 2117 then return end
-        local clean = stripColors(text):gsub("~[^~]-~", ""):upper():match("^%s*(.-)%s*$")
-        if Fish.keys[clean] then
-            local info = tostring(id) .. " (" .. clean .. ")"
-            Fish.altTdInfo = info
-            if info ~= Fish.lastLoggedAlt then
-                Fish.lastLoggedAlt = info
-                Fish.writeLogThrottled("alt_td", 3, "WARN", "ALT_TD: " .. info)
+        if not Fish.enabled or Fish.releaseState ~= "IDLE" or id == Fish.PRIMARY_TD_ID then return end
+        local raw, clean = parseTdText(text)
+
+        -- Jika ID ini sudah menjadi TD aktif sesi ini, teruskan semua update (termasuk kosong)
+        if Fish.activeTdId == id then
+            Fish.detectLetter(raw, id)
+            return
+        end
+
+        if not Fish.keys[clean] then
+            if Fish.ignoredStaticTds[id] then
+                Fish.ignoredStaticTds[id] = nil
+                Fish.tdBaselineText[id] = nil
+            end
+            return
+        end
+
+        local info = tostring(id) .. " (" .. clean .. ")"
+        Fish.altTdInfo = info
+        if info ~= Fish.lastLoggedAlt then
+            Fish.lastLoggedAlt = info
+            Fish.writeLogThrottled("alt_td", 1.5, "WARN", "ALT_TD: " .. info)
+        end
+
+        -- Jika sebelumnya statis sebelum DLG 905, abaikan selama teksnya belum berubah
+        if Fish.ignoredStaticTds[id] then
+            if clean == Fish.tdBaselineText[id] then return end
+            Fish.ignoredStaticTds[id] = nil
+            Fish.tdBaselineText[id] = nil
+        end
+
+        -- Auto-lock ke PlayerTextDraw (2048..2303) atau lastKnownTdId saat sesi mancing aktif
+        local isCandidate = (id >= 2048 and id <= 2303) or (id == Fish.lastKnownTdId)
+        if Fish.fishingSessionActive and isCandidate then
+            local now = nowSec()
+            local primaryFresh = (Fish.activeTdId == Fish.PRIMARY_TD_ID) and ((now - Fish.lastTdUpdateAt) < 1.5)
+            if not primaryFresh then
+                Fish.detectLetter(raw, id)
+            end
+        end
+    end
+
+    function Fish.pollActiveTextDraw()
+        if not Fish.enabled or Fish.releaseState ~= "IDLE" then return end
+        if not sampTextdrawIsExists or not sampTextdrawGetString then return end
+
+        local now = nowSec()
+        -- Kedaluwarsa otomatis sesi mancing jika > 65 detik tanpa hasil
+        if Fish.fishingSessionActive and Fish.fishingSessionAt > 0 and (now - Fish.fishingSessionAt) > 65 then
+            Fish.setSessionActive(false)
+        end
+
+        -- 1) Jika TD aktif sudah terkunci, pantau terus tiap 50ms (menangkap onTextDrawSetString tanpa ubah hub.lua)
+        if Fish.activeTdId ~= nil then
+            if (now - Fish.lastTdPollAt) < 0.05 then return end
+            Fish.lastTdPollAt = now
+            local okEx, exists = pcall(sampTextdrawIsExists, Fish.activeTdId)
+            if not okEx or not exists then
+                Fish.activeTdId = nil
+                Fish.resetInput()
+                return
+            end
+            local okStr, txt = pcall(sampTextdrawGetString, Fish.activeTdId)
+            if okStr and txt ~= nil then
+                Fish.detectLetter(txt, Fish.activeTdId)
+            end
+            return
+        end
+
+        -- 2) Jika sesi mancing aktif tapi belum terkunci pada TD mana pun, scan slot tiap 120ms
+        if not Fish.fishingSessionActive then return end
+        if (now - Fish.lastTdScanAt) < 0.12 then return end
+        Fish.lastTdScanAt = now
+
+        local function tryReadTd(id)
+            local okEx, exists = pcall(sampTextdrawIsExists, id)
+            if not okEx or not exists then
+                if Fish.ignoredStaticTds[id] then
+                    Fish.ignoredStaticTds[id] = nil
+                    Fish.tdBaselineText[id] = nil
+                end
+                return false
+            end
+            local okStr, txt = pcall(sampTextdrawGetString, id)
+            if not okStr or txt == nil then return false end
+            local _, clean = parseTdText(txt)
+            if Fish.ignoredStaticTds[id] then
+                if clean == Fish.tdBaselineText[id] then return false end
+                Fish.ignoredStaticTds[id] = nil
+                Fish.tdBaselineText[id] = nil
+            end
+            if Fish.keys[clean] then
+                Fish.detectLetter(txt, id)
+                return true
+            end
+            return false
+        end
+
+        if tryReadTd(Fish.PRIMARY_TD_ID) then return end
+        if Fish.lastKnownTdId and Fish.lastKnownTdId ~= Fish.PRIMARY_TD_ID then
+            if tryReadTd(Fish.lastKnownTdId) then return end
+        end
+        for id = 2048, 2303 do
+            if id ~= Fish.PRIMARY_TD_ID and id ~= Fish.lastKnownTdId then
+                if tryReadTd(id) then return end
             end
         end
     end
@@ -556,14 +839,14 @@ return function(ctx)
         Fish.writeLogThrottled("dlg_in_" .. tostring(dialogId), 1, "INFO",
             string.format("DLG id=%d style=%d title='%s'", dialogId, style, shortText(stripColors(title), 30)))
 
-        local now = os.clock()
+        local now = nowSec()
         if Fish.isFishListDialog(style, title, text) then
             local parsed, summary = Fish.parseFishListDialog(style, title, text)
             Fish.fishList = parsed
             Fish.fishSummary = summary
             if Fish.releaseState == "WAIT_LIST_REFRESH" then
                 Fish.queueDialogResponse(dialogId, 0, -1, "", 0.08)
-                Fish.finishReleaseSequence(Fish.releasedCount > 0 and ("Selesai! Released: " .. tostring(Fish.releasedCount)) or ("Terbaca " .. tostring(#parsed) .. " ikan"))
+                Fish.finishReleaseSequence(Fish.releasedCount > 0 and ("Selesai! Released: " .. tostring(Fish.releasedCount)) or ("Terbaca " .. tostring(#parsed) .. " ikan"), true, false)
                 return false
             end
             if Fish.releaseState == "WAIT_LIST_FOR_RELEASE" or Fish.releaseState == "WAIT_AFTER_RELEASE" then
@@ -580,18 +863,21 @@ return function(ctx)
                     end
                 elseif Fish.releaseMode == "BELOW_WEIGHT" then
                     for i = 1, #parsed do
-                        if parsed[i].weight < Fish.targetMaxWeight then targetRow = parsed[i] break end
+                        if parsed[i].weight > 0 and parsed[i].weight < Fish.targetMaxWeight then
+                            targetRow = parsed[i]
+                            break
+                        end
                     end
                 end
                 if targetRow then
                     local waitTime = math.max(0.12, Fish.nextReleaseAt - now)
                     Fish.queueDialogResponse(dialogId, 1, targetRow.idx, "", waitTime)
                     Fish.releaseState = "WAIT_FISH_MENU"
-                    Fish.releaseStateTimer = now + waitTime + 3.0
+                    Fish.releaseStateTimer = now + waitTime + 4.0
                     Fish.releaseStatus = "Buang: " .. targetRow.name .. " (" .. tostring(targetRow.weight) .. "kg)"
                 else
                     Fish.queueDialogResponse(dialogId, 0, -1, "", 0.08)
-                    Fish.finishReleaseSequence("Selesai! Released: " .. tostring(Fish.releasedCount) .. " ikan")
+                    Fish.finishReleaseSequence("Selesai! Released: " .. tostring(Fish.releasedCount) .. " ikan", true, false)
                 end
                 return false
             end
@@ -610,7 +896,7 @@ return function(ctx)
                 Fish.releaseStatus = "Released (" .. tostring(Fish.releasedCount) .. "), jeda..."
             else
                 Fish.queueDialogResponse(dialogId, 0, -1, "", 0.10)
-                Fish.finishReleaseSequence("Opsi Release tidak ditemukan!", false)
+                Fish.finishReleaseSequence("Opsi Release tidak ditemukan!", false, false)
             end
             return false
         end
@@ -638,6 +924,7 @@ return function(ctx)
             Fish.startHandled = true
             Fish.lastDialogHandledTime = now
             Fish.resetInput()
+            Fish.setSessionActive(true)
             Fish.queueDialogResponse(dialogId, 1, -1, "", 0.15)
             return false
         end
@@ -645,28 +932,48 @@ return function(ctx)
 
     function Fish.onServerMessage(color, text)
         local clean = stripColors(text):lower()
-        if Fish.releaseState == "WAIT_LIST_REFRESH" or Fish.releaseState == "WAIT_LIST_FOR_RELEASE" then
-            if clean:find("tidak memiliki ikan", 1, true) or clean:find("tidak punya ikan", 1, true) or clean:find("no fish", 1, true) then
+        if Fish.releaseState ~= "IDLE" then
+            local isEmptyMsg = clean:find("didn't have any fish", 1, true)
+                or clean:find("don't have any fish", 1, true)
+                or clean:find("do not have any fish", 1, true)
+                or clean:find("have no fish", 1, true)
+                or clean:find("no fish", 1, true)
+                or clean:find("tidak memiliki ikan", 1, true)
+                or clean:find("tidak punya ikan", 1, true)
+                or clean:find("tidak ada ikan", 1, true)
+                or clean:find("tas ikan kosong", 1, true)
+            if isEmptyMsg then
                 Fish.fishList = {}
                 Fish.fishSummary = "0kg (Kosong)"
-                Fish.finishReleaseSequence("Tas ikan kosong")
+                local msg = Fish.releasedCount > 0
+                    and ("Selesai! Released: " .. tostring(Fish.releasedCount) .. " (Habis)")
+                    or "Tas ikan kosong"
+                Fish.finishReleaseSequence(msg, true, true)
                 return
             end
         end
         if Fish.enabled and clean:find("anda mendapatkan", 1, true) then
+            Fish.setSessionActive(false)
             if Fish.autoRelease[0] and Fish.releaseState == "IDLE" then
                 Fish.startBelowWeightRelease(true)
             elseif not Fish.fishScheduled and Fish.releaseState == "IDLE" then
                 Fish.fishScheduled = true
-                Fish.fishTime = os.clock() + 1.0
+                Fish.fishTime = nowSec() + 1.0
                 Fish.startHandled = false
                 Fish.resetInput()
             end
+        elseif Fish.fishingSessionActive and (
+            clean:find("lost the fish", 1, true)
+            or clean:find("got away", 1, true)
+            or clean:find("nothing bit", 1, true)
+            or clean:find("tidak mendapatkan", 1, true)
+        ) then
+            Fish.setSessionActive(false)
         end
     end
 
     function Fish.tick()
-        local now = os.clock()
+        local now = nowSec()
         if Fish.pendingChatCmd and now >= Fish.pendingChatTime then
             local cmd = Fish.pendingChatCmd
             Fish.pendingChatCmd = nil
@@ -701,6 +1008,7 @@ return function(ctx)
                     Fish.startHandled = true
                     Fish.lastDialogHandledTime = now
                     Fish.resetInput()
+                    Fish.setSessionActive(true)
                     Fish.writeLog("INFO", "POLL_DLG_START id=" .. tostring(dlgId))
                     pcall(sampSendDialogResponse, dlgId, 1, -1, "")
                     if sampCloseCurrentDialogWithButton then
@@ -724,11 +1032,12 @@ return function(ctx)
             end
         end
 
-        if Fish.releaseState == "WAIT_LIST_DELAY" and now >= Fish.releaseStateTimer then
+        -- State machine release (semua pakai nowSec() real-time & tanpa syarat > 0)
+        if Fish.releaseState == "WAIT_LIST_DELAY" and Fish.releaseStateTimer and now >= Fish.releaseStateTimer then
             Fish.releaseState = "WAIT_LIST_FOR_RELEASE"
             Fish.releaseStateTimer = now + 6.0
             sampSendChat(Fish.getFishCmd())
-        elseif Fish.releaseState == "WAIT_AFTER_RELEASE" and now >= Fish.releaseStateTimer then
+        elseif Fish.releaseState == "WAIT_AFTER_RELEASE" and Fish.releaseStateTimer and now >= Fish.releaseStateTimer then
             if Fish.releaseMode == "QUEUE" and #Fish.releaseQueue == 0 then
                 Fish.releaseState = "WAIT_LIST_REFRESH"
                 Fish.releaseStateTimer = now + 5.0
@@ -739,10 +1048,14 @@ return function(ctx)
                 sampSendChat(Fish.getFishCmd())
             end
         elseif (Fish.releaseState == "WAIT_LIST_REFRESH" or Fish.releaseState == "WAIT_LIST_FOR_RELEASE" or Fish.releaseState == "WAIT_FISH_MENU")
-            and Fish.releaseStateTimer > 0 and now >= Fish.releaseStateTimer then
+            and Fish.releaseStateTimer and now >= Fish.releaseStateTimer then
             Fish.writeLog("WARN", "RELEASE_TIMEOUT state=" .. tostring(Fish.releaseState))
-            Fish.finishReleaseSequence("Timeout dialog (cek CMD list ikan)")
+            Fish.finishReleaseSequence("Timeout dialog (cek CMD list ikan)", true, true)
         end
+
+        -- Polling dinamis TextDraw (2117 / ALT_TD / PlayerTextDraw 2048..2303)
+        Fish.pollActiveTextDraw()
+
         if Fish.keyReleasePending and now >= Fish.keyReleaseTime then
             local rel = Fish.keyReleaseLetter
             Fish.keyReleasePending = false
@@ -795,8 +1108,10 @@ return function(ctx)
             imgui.PopItemWidth()
             imgui.Spacing(); imgui.Separator()
             imgui.Text("Current Letter: " .. (Fish.currentLetter or "-"))
-            imgui.TextDisabled("Sent: " .. tostring(Fish.sentCount) .. " | Last: " .. tostring(Fish.lastClickDelayMs) .. "ms | Sync: " .. (Fish.lastSyncBytes and "OK" or "NO") .. " | Send: " .. tostring(Fish.lastSendStatus))
-            imgui.TextDisabled("TD 2117: " .. tostring(Fish.lastTdText) .. " | Alt: " .. tostring(Fish.altTdInfo))
+            local relHint = (Fish.releaseState ~= "IDLE") and (" | Rel: " .. tostring(Fish.releaseState)) or ""
+            imgui.TextDisabled("Sent: " .. tostring(Fish.sentCount) .. " | Last: " .. tostring(Fish.lastClickDelayMs) .. "ms | Sync: " .. (Fish.lastSyncBytes and "OK" or "NO") .. " | Send: " .. tostring(Fish.lastSendStatus) .. relHint)
+            local tdLabel = "TD " .. tostring(Fish.activeTdId or Fish.PRIMARY_TD_ID)
+            imgui.TextDisabled(tdLabel .. ": " .. tostring(Fish.lastTdText) .. " | Alt: " .. tostring(Fish.altTdInfo))
             imgui.TextDisabled(tostring(Fish.lastShortLog))
             local lb = (imgui.GetContentRegionAvail().x - 6 * AL_DPI_SCALE) / 2
             if imgui.Button("SIMPAN LOG##afsavelog", imgui.ImVec2(lb, 26 * AL_DPI_SCALE)) then Fish.dumpSnapshot("MANUAL") end
@@ -841,7 +1156,7 @@ return function(ctx)
             if Fish.releaseState == "IDLE" then
                 if imgui.Button("RELEASE SELECTED (" .. tostring(Fish.countSelectedFish()) .. ")##afrelsel", imgui.ImVec2(-1, 36 * AL_DPI_SCALE)) then Fish.startQueueRelease() end
             else
-                if imgui.Button("STOP RELEASE##afrelstop", imgui.ImVec2(-1, 36 * AL_DPI_SCALE)) then Fish.finishReleaseSequence("Dihentikan", false) end
+                if imgui.Button("STOP RELEASE##afrelstop", imgui.ImVec2(-1, 36 * AL_DPI_SCALE)) then Fish.finishReleaseSequence("Dihentikan", false, true) end
             end
             if imgui.Checkbox("Auto Release saat mancing##afautorel", Fish.autoRelease) then Config.saveNow() end
             imgui.PushItemWidth(140 * AL_DPI_SCALE)
