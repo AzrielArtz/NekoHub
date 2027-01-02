@@ -1,5 +1,5 @@
 -- ============================================================
--- NEKOHUB MODULAR - Auto Fish Module (v2.1.1)
+-- NEKOHUB MODULAR - Auto Fish Module (v2.1.2)
 -- Path: moonloader/nekohub/fish.lua (PC & Android MonetLoader)
 -- ============================================================
 
@@ -193,14 +193,22 @@ local function ensureLogDir(path)
     end
 end
 
+local _inCtxLog = false
+
 local function writeLog(level, msg)
+    if msg == nil then
+        msg = level
+        level = "INFO"
+    end
+    local lvl = tostring(level or "INFO")
     local clean = sanitizeLog(msg)
     local elapsed = nowSec() - _bootTime
+    local okDate, ts = pcall(os.date, "%Y-%m-%d %H:%M:%S")
     local line = string.format(
         "[%s | %.2fs] [%s] %s",
-        os.date("%Y-%m-%d %H:%M:%S"),
+        okDate and ts or tostring(os.time()),
         elapsed,
-        tostring(level or "INFO"),
+        lvl,
         clean
     )
 
@@ -208,34 +216,44 @@ local function writeLog(level, msg)
     if #state.logLines > MAX_LOG_MEM then
         table.remove(state.logLines, 1)
     end
-    if level == "DIAG" then
+    if lvl == "DIAG" then
         state.lastDiagLine = clean
     end
 
-    if ctxRef and type(ctxRef.writeLog) == "function" then
+    if not _inCtxLog and ctxRef and type(ctxRef.writeLog) == "function" and ctxRef.writeLog ~= Fish.writeLog then
+        _inCtxLog = true
         pcall(ctxRef.writeLog, "FISH", line)
+        _inCtxLog = false
     end
 
-    local path = getLogPath()
-    ensureLogDir(path)
-    local f = io.open(path, "r")
-    if f then
-        local sz = f:seek("end") or 0
-        f:close()
-        if sz > MAX_LOG_BYTES then
-            local wf = io.open(path, "w")
-            if wf then
-                wf:write(line .. "\n")
-                wf:close()
+    pcall(function()
+        local path = getLogPath()
+        ensureLogDir(path)
+        local f = io.open(path, "r")
+        if f then
+            local sz = f:seek("end") or 0
+            f:close()
+            if sz > MAX_LOG_BYTES then
+                local wf = io.open(path, "w")
+                if wf then
+                    wf:write(line .. "\n")
+                    wf:close()
+                end
+                return
             end
-            return
         end
-    end
-    local af = io.open(path, "a")
-    if af then
-        af:write(line .. "\n")
-        af:close()
-    end
+        local af = io.open(path, "a")
+        if af then
+            af:write(line .. "\n")
+            af:close()
+        end
+    end)
+    return line
+end
+
+-- Exported log function (dibutuhkan oleh hub.lua)
+function Fish.writeLog(level, msg)
+    return writeLog(level, msg)
 end
 
 function Fish.snapshot(tag)
@@ -263,26 +281,30 @@ end
 
 function Fish.saveLog()
     Fish.snapshot("SAVE")
-    local path = getLogPath()
-    ensureLogDir(path)
-    local wf = io.open(path, "w")
-    if wf then
-        for i = 1, #state.logLines do
-            wf:write(state.logLines[i] .. "\n")
+    pcall(function()
+        local path = getLogPath()
+        ensureLogDir(path)
+        local wf = io.open(path, "w")
+        if wf then
+            for i = 1, #state.logLines do
+                wf:write(state.logLines[i] .. "\n")
+            end
+            wf:close()
         end
-        wf:close()
-    end
+    end)
 end
 
 function Fish.clearLog()
     state.logLines = {}
     state.lastDiagLine = "-"
-    local path = getLogPath()
-    ensureLogDir(path)
-    local wf = io.open(path, "w")
-    if wf then
-        wf:close()
-    end
+    pcall(function()
+        local path = getLogPath()
+        ensureLogDir(path)
+        local wf = io.open(path, "w")
+        if wf then
+            wf:close()
+        end
+    end)
 end
 
 -- ============================================================
@@ -835,7 +857,7 @@ end
 function Fish.init(ctx)
     ctxRef = ctx
     initUiBuffers()
-    writeLog("INFO", "=== NEKOHUB MODULAR v2.1.1 LOADED ===")
+    writeLog("INFO", "=== NEKOHUB MODULAR v2.1.2 LOADED ===")
 end
 
 function Fish.toggle(forceState)
@@ -942,7 +964,42 @@ function Fish.onTextDrawHide(id)
     end
 end
 
--- Alias kompatibilitas dengan v2.0
+-- Alias kompatibilitas penuh dengan hub.lua & v2.0
+function Fish.turnOff(reason)
+    if reason and reason ~= "" then
+        writeLog("INFO", "TURN_OFF_REASON: " .. tostring(reason))
+    end
+    return Fish.toggle(false)
+end
+
+function Fish.startFishing()
+    return Fish.toggle(true)
+end
+
+function Fish.sendKey(letter)
+    return sendFishingKey(letter)
+end
+
+function Fish.captureSyncPacket(id, bs)
+    if bs == nil and type(id) ~= "number" then
+        bs = id
+        id = 207
+    end
+    return Fish.onSendPacket(id, bs)
+end
+
+function Fish.parseFishListDialog(style, bodyText)
+    if bodyText == nil then
+        bodyText = style
+        style = 5
+    end
+    return parseFishListAndFindTarget(style, bodyText)
+end
+
+function Fish.findReleaseMenuItem(bodyText)
+    return findReleaseMenuItem(bodyText)
+end
+
 function Fish.detectLetter(id, rawText)
     if rawText == nil then rawText = id; id = PRIMARY_TD end
     processTextDraw(id, rawText, "DETECT")
