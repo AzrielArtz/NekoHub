@@ -65,8 +65,25 @@ return function(ctx)
         end
     end
 
+    -- FIX: jam bisa lompat mundur ~4295 detik (overflow 32-bit), bikin semua timer macet
+    do
+        local rawNow = nowSec
+        local prev, acc = rawNow(), 0
+        nowSec = function()
+            local t = rawNow()
+            local d = t - prev
+            prev = t
+            if d < 0 then
+                d = d + 4294.967296
+                if d < 0 or d > 60 then d = 0 end
+            end
+            acc = acc + d
+            return acc
+        end
+    end
+
     local function parseTdText(text)
-        local raw = tostring(text or ""):gsub("[%r%n]", " ")
+        local raw = tostring(text or ""):gsub("[\r\n]", " ")
         local clean = stripColors(raw):gsub("~[^~]-~", ""):upper():match("^%s*(.-)%s*$") or ""
         return raw, clean
     end
@@ -181,7 +198,7 @@ return function(ctx)
     end
 
     function Fish.getConfigLines()
-        local rawCmd = trim(ffi.string(Fish.fishCmdBuf):gsub("[%r%n]", ""))
+        local rawCmd = trim(ffi.string(Fish.fishCmdBuf):gsub("[\r\n]", ""))
         local cmdSave = Fish.lastValidFishCmd
         if rawCmd ~= "" then
             cmdSave = ctx.normalizeServerCmd(rawCmd, FISH_LIST_CMD)
@@ -245,7 +262,7 @@ return function(ctx)
     end
 
     function Fish.writeLog(level, msg)
-        local cleanMsg = tostring(msg or ""):gsub("[%r%n]", " ")
+        local cleanMsg = tostring(msg or ""):gsub("[\r\n]", " ")
         Fish.lastShortLog = shortText("[" .. tostring(level) .. "] " .. cleanMsg, 44)
         if not io or not io.open then Fish.logWriteOk = false return false end
         local path = Fish.resolveLogPath()
@@ -596,6 +613,8 @@ return function(ctx)
                 Fish.lastTdText = raw
             end
             Fish.resetInput()
+            -- FIX: lepas kunci TD kalau isinya bukan huruf, biar slot lain discan lagi
+            if srcId == Fish.activeTdId then Fish.activeTdId = nil end
             return
         end
 
@@ -629,6 +648,7 @@ return function(ctx)
         if Fish.currentLetter ~= clean then
             local dMin, dMax = getClickRange()
             Fish.currentLetter = clean
+            Fish.letterSetAt = now
             -- Debounce singkat 0.15s saat huruf berganti cepat, tanpa tertahan timer lama melebihi batas slider
             local minReady = now + 0.15
             local maxReady = now + (dMax / 1000)
@@ -683,6 +703,42 @@ return function(ctx)
             if not primaryFresh then
                 Fish.detectLetter(raw, id)
             end
+        end
+    end
+
+    -- FIX: huruf tidak berubah > 3 detik = kemungkinan TD yang dibaca sudah basi
+    function Fish.checkStale()
+        if not Fish.enabled or Fish.releaseState ~= "IDLE" or not Fish.currentLetter then return end
+        if not sampTextdrawIsExists or not sampTextdrawGetString then return end
+        local now = nowSec()
+        if now - (Fish.letterSetAt or now) < 3 then return end
+        Fish.letterSetAt = now
+
+        local oldId = Fish.activeTdId
+        local found, altId, altTxt = {}, nil, nil
+        for id = 2048, 2303 do
+            local okEx, exists = pcall(sampTextdrawIsExists, id)
+            if okEx and exists then
+                local okStr, txt = pcall(sampTextdrawGetString, id)
+                if okStr and txt then
+                    local _, clean = parseTdText(txt)
+                    if #clean > 0 and #clean <= 12 then found[#found + 1] = id .. "=" .. clean end
+                    if id ~= oldId and Fish.keys[clean] and not Fish.ignoredStaticTds[id] then
+                        altId, altTxt = id, txt
+                    end
+                end
+            end
+        end
+        Fish.writeLog("WARN", "STALE td=" .. tostring(oldId) .. " cur=" .. tostring(Fish.currentLetter)
+            .. " send=" .. tostring(Fish.lastSendStatus) .. " | " .. table.concat(found, ", "))
+
+        -- Pindah hanya kalau ada kandidat lain, kalau tidak tetap pencet huruf yang ada
+        if altId and oldId then
+            Fish.ignoredStaticTds[oldId] = true
+            Fish.tdBaselineText[oldId] = Fish.currentLetter
+            Fish.activeTdId = nil
+            Fish.resetInput()
+            Fish.detectLetter(altTxt, altId)
         end
     end
 
@@ -1055,6 +1111,7 @@ return function(ctx)
 
         -- Polling dinamis TextDraw (2117 / ALT_TD / PlayerTextDraw 2048..2303)
         Fish.pollActiveTextDraw()
+        Fish.checkStale()
 
         if Fish.keyReleasePending and now >= Fish.keyReleaseTime then
             local rel = Fish.keyReleaseLetter
